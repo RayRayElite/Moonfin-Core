@@ -2137,6 +2137,18 @@
   "@goToSeries": {
     "description": "Action button label to navigate to the parent series"
   },
+  "goToAlbum": "Go to Album",
+  "@goToAlbum": {
+    "description": "Now Playing menu entry that opens the album of the playing track"
+  },
+  "goToArtist": "Go to Artist",
+  "@goToArtist": {
+    "description": "Now Playing menu entry that opens the artist of the playing track"
+  },
+  "goToAlbumOrArtist": "Go to Album or Artist",
+  "@goToAlbumOrArtist": {
+    "description": "Tooltip of the Now Playing button that lists the playing track's album and artists to open"
+  },
   "editMetadata": "Edit Metadata",
   "@editMetadata": {
     "description": "Action button label to edit item metadata"
@@ -5507,9 +5519,9 @@
   "@preferDefaultAudioTrack": {
     "description": "Setting for preferring default audio track"
   },
-  "preferDefaultAudioTrackDescription": "Prefer original audio track over localized dub.",
-  "@preferDefaultAudioTrackDescription": {
-    "description": "Description for preferring default audio track setting"
+  "preferFileDefaultAudioTrackDescription": "Pick the track the file marks as default before matching languages.",
+  "@preferFileDefaultAudioTrackDescription": {
+    "description": "Description for the Prefer Default Audio Track setting, which picks the track the file flags as default before any language matching"
   },
   "preferAudioDescription": "Prefer Audio Description Tracks",
   "@preferAudioDescription": {
@@ -15650,14 +15662,6 @@
   "@modernCardsTransitionSpeedSubtitle": {
     "description": "Description for modern cards transition speed setting"
   },
-  "delayCardExpansionOnRapidScroll": "Delay Card Expansion on Rapid Scroll",
-  "@delayCardExpansionOnRapidScroll": {
-    "description": "Setting title for debouncing modern card expansion during rapid D-pad scrolling"
-  },
-  "delayCardExpansionOnRapidScrollSubtitle": "Waits for focus movement to pause before expanding modern cards",
-  "@delayCardExpansionOnRapidScrollSubtitle": {
-    "description": "Description for debouncing modern card expansion setting"
-  },
   "animationSpeedExtraSlow": "Extra Slow",
   "@animationSpeedExtraSlow": {
     "description": "Option label for extra slow animation speed"
@@ -18811,5 +18815,33 @@
   "sharedChangeForEveryone": "Change for Everyone",
   "@sharedChangeForEveryone": {
     "description": "Button: change a shared series recording for all users"
+  },
+  "showOriginalTitle": "Show Original Title",
+  "@showOriginalTitle": {
+    "description": "Settings label for choosing how an item's original title is displayed"
+  },
+  "showOriginalTitleDetailsDescription": "Display the original title on detail pages when it differs from the localized title",
+  "@showOriginalTitleDetailsDescription": {
+    "description": "Subtitle for the Show Original Title setting on the Details Page settings screen"
+  },
+  "showOriginalTitleLibraryDescription": "Display the original title on library items when it differs from the localized title",
+  "@showOriginalTitleLibraryDescription": {
+    "description": "Subtitle for the Show Original Title setting on the Libraries settings screen"
+  },
+  "originalTitleModeOff": "Off",
+  "@originalTitleModeOff": {
+    "description": "Option label to show only the localized title"
+  },
+  "originalTitleModeReplace": "Show Original Title",
+  "@originalTitleModeReplace": {
+    "description": "Option label to replace the localized title with the original title"
+  },
+  "originalTitleModeSubtitle": "Show as Sub-Title",
+  "@originalTitleModeSubtitle": {
+    "description": "Option label to display the original title on a smaller line beneath the localized title"
+  },
+  "originalTitleModeParentheses": "Show in Parentheses",
+  "@originalTitleModeParentheses": {
+    "description": "Option label to append the original title in parentheses after the localized title"
   }
 }

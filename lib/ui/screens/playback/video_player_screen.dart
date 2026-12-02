@@ -5309,6 +5309,9 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
     _scheduleOverlayMeasurement();
     final l10n = AppLocalizations.of(context);
     final padding = MediaQuery.of(context).padding;
+    // Apple TV reports its overscan margins as side insets, so a TV keeps the
+    // same fixed margin as its bottom bar.
+    final sides = PlatformDetection.isTV ? EdgeInsets.zero : padding;
     return Positioned(
       top: 0,
       left: 0,
@@ -5317,8 +5320,8 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
         key: _topOverlayKey,
         padding: EdgeInsets.only(
           top: padding.top + AppSpacing.spaceSm,
-          left: AppSpacing.spaceLg,
-          right: AppSpacing.spaceLg,
+          left: math.max(AppSpacing.spaceLg, sides.left),
+          right: math.max(AppSpacing.spaceLg, sides.right),
           bottom: AppSpacing.spaceMd,
         ),
         decoration: const BoxDecoration(
@@ -5570,6 +5573,10 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
 
   Widget _buildStandardBottomOverlay(BuildContext context) {
     final padding = MediaQuery.of(context).padding;
+    final sidePadding = EdgeInsets.only(
+      left: math.max(AppSpacing.spaceLg, padding.left),
+      right: math.max(AppSpacing.spaceLg, padding.right),
+    );
     return Positioned(
       bottom: 0,
       left: 0,
@@ -5578,19 +5585,11 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Padding(
-            padding: const EdgeInsets.only(
-              left: AppSpacing.spaceLg,
-              right: AppSpacing.spaceLg,
-            ),
-            child: _buildTrickplaySeekPreview(),
-          ),
+          Padding(padding: sidePadding, child: _buildTrickplaySeekPreview()),
           Container(
             key: _bottomOverlayKey,
-            padding: EdgeInsets.only(
+            padding: sidePadding.copyWith(
               bottom: padding.bottom + AppSpacing.spaceSm,
-              left: AppSpacing.spaceLg,
-              right: AppSpacing.spaceLg,
             ),
             decoration: const BoxDecoration(
               gradient: LinearGradient(

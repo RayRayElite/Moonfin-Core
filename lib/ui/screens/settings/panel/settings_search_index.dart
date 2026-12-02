@@ -777,6 +777,12 @@ List<_SettingsSearchEntry> _buildSettingsSearchIndex({
       keywords: ['codec', 'bitrate info'],
     ),
     details.leaf(
+      'pref_detail_original_title_mode',
+      l10n.showOriginalTitle,
+      subtitle: l10n.showOriginalTitleDetailsDescription,
+      keywords: ['original title', 'localized', 'foreign', 'language'],
+    ),
+    details.leaf(
       'pref_detail_show_full_date',
       l10n.detailShowFullDate,
       subtitle: l10n.detailShowFullDateSubtitle,
@@ -1077,20 +1083,13 @@ List<_SettingsSearchEntry> _buildSettingsSearchIndex({
       'modern rows',
       'carousel',
     ]),
-    if (!PlatformDetection.useMobileUi) ...[
+    if (!PlatformDetection.useMobileUi)
       home.leaf(
         'pref_modern_card_transition_speed',
         l10n.modernCardsTransitionSpeed,
         subtitle: l10n.modernCardsTransitionSpeedSubtitle,
         keywords: ['cards', 'modern', 'expansion', 'speed', 'animation'],
       ),
-      home.leaf(
-        'pref_delay_card_expansion_on_rapid_scroll',
-        l10n.delayCardExpansionOnRapidScroll,
-        subtitle: l10n.delayCardExpansionOnRapidScrollSubtitle,
-        keywords: ['debounce', 'rapid scroll', 'modern cards', 'expansion', 'delay'],
-      ),
-    ],
     home.leaf(
       'pref_enable_series_thumbnails',
       l10n.seriesThumbnails,
@@ -1436,6 +1435,12 @@ List<_SettingsSearchEntry> _buildSettingsSearchIndex({
       l10n.libraryCardTitles,
       subtitle: l10n.libraryCardTitlesDescription,
       keywords: ['card text', 'names'],
+    ),
+    libraries.leaf(
+      'pref_library_original_title_mode',
+      l10n.showOriginalTitle,
+      subtitle: l10n.showOriginalTitleLibraryDescription,
+      keywords: ['original title', 'localized', 'foreign', 'language'],
     ),
     libraries.leaf(
       'pref_hide_backdrops_in_libraries',
@@ -2005,7 +2010,7 @@ List<_SettingsSearchEntry> _buildSettingsSearchIndex({
     audio.leaf(
       'pref_prefer_default_audio_track',
       l10n.preferDefaultAudioTrack,
-      subtitle: l10n.preferDefaultAudioTrackDescription,
+      subtitle: l10n.preferFileDefaultAudioTrackDescription,
     ),
     audio.leaf(
       'pref_prefer_audio_description',

@@ -64,6 +64,7 @@ class _FailingManager extends PlaybackManager {
     int? audioStreamIndex,
     int? subtitleStreamIndex,
     String? mediaSourceId,
+    bool pinMediaSource = false,
     bool audioSelectionExplicit = false,
     bool subtitleSelectionExplicit = false,
     bool enableDirectPlay = true,

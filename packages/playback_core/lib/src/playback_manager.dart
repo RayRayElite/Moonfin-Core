@@ -205,6 +205,16 @@ class PlaybackManager implements AudioOwnable {
   bool _isMuted = false;
   int? _pendingItemSubtitleStreamIndex;
   String? _pendingItemMediaSourceId;
+  bool _pendingItemMediaSourcePinned = false;
+
+  /// The version the viewer picked for the item playing, which the server
+  /// must play rather than another it plans better. Pinned only while
+  /// [_mediaSourceId] still names it, so a version the server chose stays
+  /// unpinned, and dropped with it ([_forgetMediaSource]).
+  String? _pinnedMediaSourceId;
+  bool get _mediaSourcePinned =>
+      _pinnedMediaSourceId != null && _pinnedMediaSourceId == _mediaSourceId;
+
   String? _lastItemId;
   String? _lastExplicitAudioLanguage;
   int? _lastExplicitAudioIndex;
@@ -886,6 +896,7 @@ class PlaybackManager implements AudioOwnable {
   int? get pendingAudioStreamIndex => _pendingItemAudioStreamIndex;
   int? get pendingSubtitleStreamIndex => _pendingItemSubtitleStreamIndex;
   String? get pendingMediaSourceId => _mediaSourceId;
+  bool get pendingMediaSourcePinned => _mediaSourcePinned;
   bool get audioSelectionExplicit => _audioSelectionExplicit;
   bool get subtitleSelectionExplicit => _subtitleSelectionExplicit;
   String? get lastExplicitAudioLanguage => _lastExplicitAudioLanguage;
@@ -979,6 +990,7 @@ class PlaybackManager implements AudioOwnable {
     int? audioStreamIndex,
     int? subtitleStreamIndex,
     String? mediaSourceId,
+    bool pinMediaSource = false,
     bool audioSelectionExplicit = false,
     bool subtitleSelectionExplicit = false,
   }) {
@@ -994,6 +1006,7 @@ class PlaybackManager implements AudioOwnable {
     _pendingItemMediaSourceId = mediaSourceId == null || mediaSourceId.isEmpty
         ? null
         : mediaSourceId;
+    _pendingItemMediaSourcePinned = pinMediaSource;
     _pendingItemAudioSelectionExplicit = audioSelectionExplicit;
     _pendingItemSubtitleSelectionExplicit = subtitleSelectionExplicit;
   }
@@ -1682,7 +1695,7 @@ class PlaybackManager implements AudioOwnable {
     if (!autoAdvanceEnabled && !_isPreroll(queueService.currentItem)) {
       _logCompletion('stop');
       _isAutoNexting = true;
-      _mediaSourceId = null;
+      _forgetMediaSource();
       _stopAndReportCurrent(skipQueueChange: true).whenComplete(() {
         _isAutoNexting = false;
         _notifySessionEnded();
@@ -2058,7 +2071,7 @@ class PlaybackManager implements AudioOwnable {
     final item = queueService.currentItem ?? _lastPlaybackItem;
     final resolution = _currentResolution ?? _lastPlaybackResolution;
     _isAutoNexting = true;
-    _mediaSourceId = null;
+    _forgetMediaSource();
     try {
       await _stopAndReportCurrent(skipQueueChange: true);
     } catch (_) {
@@ -2087,7 +2100,7 @@ class PlaybackManager implements AudioOwnable {
     final resolution = _currentResolution ?? _lastPlaybackResolution;
     _suppressNextGenericBackendError = true;
     _isAutoNexting = true;
-    _mediaSourceId = null;
+    _forgetMediaSource();
     try {
       await _stopAndReportCurrent(skipQueueChange: true);
     } catch (_) {
@@ -2111,7 +2124,7 @@ class PlaybackManager implements AudioOwnable {
     final resolution = _currentResolution ?? _lastPlaybackResolution;
     final intent = _viewerIntentGeneration;
     _isAutoNexting = true;
-    _mediaSourceId = null;
+    _forgetMediaSource();
     try {
       await _stopAndReportCurrent(
         skipQueueChange: true,
@@ -2138,11 +2151,23 @@ class PlaybackManager implements AudioOwnable {
     );
   }
 
+  /// Lets the next resolve choose the version again, for a caller that moves
+  /// the queue itself (the external player), so the next item doesn't get
+  /// this one's version and pin.
+  void forgetMediaSource() => _forgetMediaSource();
+
+  /// Lets the next resolve choose the version again, and drops its pin.
+  void _forgetMediaSource() {
+    _mediaSourceId = null;
+    _pinnedMediaSourceId = null;
+  }
+
   void _clearPendingItemOverrides() {
     _pendingItemOverrideId = null;
     _pendingItemAudioStreamIndex = null;
     _pendingItemSubtitleStreamIndex = null;
     _pendingItemMediaSourceId = null;
+    _pendingItemMediaSourcePinned = false;
   }
 
   void _notifySessionEnded() {
@@ -2161,6 +2186,8 @@ class PlaybackManager implements AudioOwnable {
     _audioSelectionExplicit = _pendingItemAudioSelectionExplicit;
     _subtitleSelectionExplicit = _pendingItemSubtitleSelectionExplicit;
     _mediaSourceId = _pendingItemMediaSourceId;
+    _pinnedMediaSourceId =
+        _pendingItemMediaSourcePinned ? _pendingItemMediaSourceId : null;
     _clearPendingItemOverrides();
     return true;
   }
@@ -2394,6 +2421,17 @@ class PlaybackManager implements AudioOwnable {
       !_isOfflinePlayback &&
       !_currentItemIsLive;
 
+  /// Whether the last open failed on a lost connection, not on a stream the
+  /// player can't play.
+  bool get _failedOnConnection =>
+      _bringupState.phase == PlaybackBringupPhase.failed &&
+      const {
+        'backgroundReload',
+        'network',
+        'source_refused',
+        'playback_stalled',
+      }.contains(_lastPlayerErrorKind);
+
   void _setReconnecting(bool value) {
     if (_reconnecting == value) return;
     _reconnecting = value;
@@ -2473,6 +2511,10 @@ class PlaybackManager implements AudioOwnable {
         reason: 'connection-lost',
         allowStartupRecovery: false,
         autoPlay: !_viewerPaused,
+        shouldProceed: () =>
+            generation == _reconnectGeneration &&
+            identical(item, queueService.currentItem),
+        autoPlayIntent: () => !_viewerPaused,
       );
     } catch (error) {
       failed = true;
@@ -2727,11 +2769,11 @@ class PlaybackManager implements AudioOwnable {
     }
     _lastPlayerErrorKind = kind;
 
-    // The connection failed, not the stream: the network dropped, or the
-    // server refused credentials that lapsed. Reopening it where it was is
-    // what brings it back, so it is not a reason to change the route. An
-    // error before the stream first plays is left to the startup handling.
-    if ((kind == 'network' || kind == 'source_refused') &&
+    // A lost connection, lapsed credentials or a stream gone after a suspend:
+    // reopen it where it was. Errors before the first play go to startup.
+    if ((kind == 'network' ||
+            kind == 'source_refused' ||
+            kind == 'backgroundReload') &&
         !_waitingForMedia &&
         _canReconnect(resolution)) {
       // The generic error that follows is absorbed by the reconnect.
@@ -2921,7 +2963,7 @@ class PlaybackManager implements AudioOwnable {
     if (await _maybeIntercept(TransportAction.next)) return;
     _beginNewPlaybackSource('the queue advanced to another item');
     _requestReplacement(_queuedNextItem);
-    _mediaSourceId = null;
+    _forgetMediaSource();
     if (_isOfflinePlayback) {
       await _stopAndReportCurrent(skipQueueChange: true);
       final hadNext = queueService.next();
@@ -3022,6 +3064,9 @@ class PlaybackManager implements AudioOwnable {
     int? audioStreamIndex,
     int? subtitleStreamIndex,
     String? mediaSourceId,
+    // True when the viewer picked [mediaSourceId] (Details), so the server
+    // plays that version and no other.
+    bool pinMediaSource = false,
     bool audioSelectionExplicit = false,
     bool subtitleSelectionExplicit = false,
     bool enableDirectPlay = true,
@@ -3101,6 +3146,10 @@ class PlaybackManager implements AudioOwnable {
       _subtitleSelectionExplicit = subtitleSelectionExplicit;
     }
     _mediaSourceId = mediaSourceId;
+    _pinnedMediaSourceId =
+        pinMediaSource && (mediaSourceId?.isNotEmpty ?? false)
+            ? mediaSourceId
+            : null;
     _forceTranscodeForQueue = !enableDirectPlay && !enableDirectStream;
     _directPlayAllowedForQueue = enableDirectPlay;
     _streamFromServerForQueue =
@@ -3150,7 +3199,7 @@ class PlaybackManager implements AudioOwnable {
     if (freshResolution) {
       // A background timeout has ended ownership of the old source. Do not
       // carry its selected source into the new PlaybackInfo request.
-      _mediaSourceId = null;
+      _forgetMediaSource();
     }
     await _playCurrentItem(
       startPosition: startPosition,
@@ -3429,6 +3478,7 @@ class PlaybackManager implements AudioOwnable {
           subtitleStreamIndex: _subtitleStreamIndex,
           startTimeTicks: startTicks,
           mediaSourceId: _mediaSourceId,
+          pinMediaSource: _mediaSourcePinned,
           enableDirectPlay: enableDirectPlay,
           enableDirectStream: enableDirectStream && !originalFile,
           enableTranscoding: enableTranscoding && !originalFile,
@@ -4026,6 +4076,7 @@ class PlaybackManager implements AudioOwnable {
             queueIndex != queueService.currentIndex) {
           return;
         }
+        _forgetMediaSource();
         final nextIndex = queueIndex + 1;
         if (nextIndex < queueService.length) {
           queueService.jumpTo(nextIndex);
@@ -4483,6 +4534,15 @@ class PlaybackManager implements AudioOwnable {
     _viewerPaused = false;
     _viewerPausedAt = null;
     if (await _maybeIntercept(TransportAction.resume)) return;
+    // A reconnect under way plays once it reopens; a stream that failed on a
+    // lost connection is reopened where it was.
+    if (_reconnecting) return;
+    if (_failedOnConnection &&
+        !_waitingForMedia &&
+        _canReconnect(_currentResolution ?? _lastPlaybackResolution)) {
+      _beginReconnect('play-after-failure');
+      return;
+    }
     // A stream the server drops while paused is opened again where it was,
     // in its session, instead of failing on the closed stream.
     final current = _currentResolution;
@@ -4717,12 +4777,17 @@ class PlaybackManager implements AudioOwnable {
     }
     if (_isManualNexting || _isAutoNexting) return;
     _beginNewPlaybackSource('the viewer advanced the queue');
+    final intent = _viewerIntentGeneration;
     _requestReplacement(_queuedNextItem);
     final navigationOwner = Object();
     _manualNavigationOwner = navigationOwner;
-    _mediaSourceId = null;
     try {
-      await _stopAndReportCurrent(skipQueueChange: true, finished: finished);
+      final stopped = await _stopAndReportCurrent(skipQueueChange: true, finished: finished);
+      if (!stopped || intent != _viewerIntentGeneration ||
+          !identical(_manualNavigationOwner, navigationOwner)) {
+        return;
+      }
+      _forgetMediaSource();
       _resetBackendSelectionLock();
       final hadNext = queueService.next();
       if (hadNext) {
@@ -4761,7 +4826,7 @@ class PlaybackManager implements AudioOwnable {
     _requestReplacement(
       index > 0 ? queued[index - 1] : (queued.isEmpty ? null : queued.last),
     );
-    _mediaSourceId = null;
+    _forgetMediaSource();
     await _stopAndReportCurrent(skipQueueChange: true);
     _resetBackendSelectionLock();
     queueService.previous();
@@ -4811,13 +4876,13 @@ class PlaybackManager implements AudioOwnable {
     _requestReplacement(queueService.items[index]);
     final navigationOwner = Object();
     _manualNavigationOwner = navigationOwner;
-    _mediaSourceId = null;
     try {
       final stopped = await _stopAndReportCurrent(skipQueueChange: true);
       if (!stopped || intent != _viewerIntentGeneration ||
           revision != queueService.revision || current != queueService.currentIndex) {
         return false;
       }
+      _forgetMediaSource();
       _resetBackendSelectionLock();
       queueService.jumpTo(index);
       await _playCurrentItem();
