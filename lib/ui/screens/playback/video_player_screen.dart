@@ -4,7 +4,7 @@ import 'dart:math' as math;
 import 'package:clock/clock.dart';
 import 'package:flutter/foundation.dart' show kIsWeb, visibleForTesting;
 import 'package:flutter/gestures.dart';
-import 'package:flutter/material.dart';
+import 'package:flutter/material.dart' hide RepeatMode;
 import '../../../data/services/log_service.dart';
 import 'queue_artwork.dart';
 import 'package:flutter/services.dart';
@@ -462,6 +462,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
   bool _skipSegmentAutoHidePending = false;
   Timer? _skipSegmentAutoHideTimer;
   bool _showNextUp = false;
+  int _nextUpGeneration = 0;
   AggregatedItem? _nextUpItem;
 
   /// When the series' next episode airs, for the end card of an episode the
@@ -1078,6 +1079,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
       }
     }
     _queueSub = _queue.queueChangedStream.listen((_) {
+      _nextUpGeneration++;
       // Queue notifications, unlike position updates, can change occurrence or
       // source even when media IDs/objects repeat. Never reuse an old seek base.
       _directSeekSettle?.cancel();
@@ -2712,6 +2714,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
   }
 
   bool _shouldShowNextAirDate() =>
+      _queue.repeatMode != RepeatMode.repeatOne &&
       _nextAirDate != null &&
       !_areSeekPromptsSuppressed() &&
       _prefs.get(UserPreferences.nextUpBehavior) != NextUpBehavior.disabled &&
@@ -2720,6 +2723,8 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
       !_hasDistinctQueueNextItem();
 
   void _presentNextAirDate() {
+    if (!_shouldShowNextAirDate()) return;
+    _nextUpGeneration++;
     // Holds the player on the last frame so the card isn't closed with it.
     _manager.suppressAutoNext = true;
     _resetSkipSegmentAutoHide();
@@ -2736,7 +2741,8 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
 
   bool _shouldShowNextUpOverlay() {
     final nextUpBehavior = _prefs.get(UserPreferences.nextUpBehavior);
-    if (_areSeekPromptsSuppressed() ||
+    if (_queue.repeatMode == RepeatMode.repeatOne ||
+        _areSeekPromptsSuppressed() ||
         nextUpBehavior == NextUpBehavior.disabled ||
         _nextUpDismissed ||
         _showNextUp) {
@@ -2804,6 +2810,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
     final nextItem = _nextUpCandidate();
     if (nextItem == null) return;
 
+    _nextUpGeneration++;
     _manager.suppressAutoNext = true;
     _resetSkipSegmentAutoHide();
     setState(() {
@@ -2817,8 +2824,28 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
     _focusNextUpPlay();
   }
 
+  // A timer may run before a queued rebuild disposes its overlay. Bind every
+  // action to the displayed preview, mode, occurrence and playback session.
+  bool Function() _nextUpRequestGuard() {
+    final generation = _nextUpGeneration;
+    final revision = _queue.revision;
+    final occurrence = _queue.currentOccurrenceIdentity;
+    final mode = _queue.repeatMode;
+    final session = _manager.bringupState.sessionToken;
+    return () => mounted && generation == _nextUpGeneration &&
+        revision == _queue.revision && identical(occurrence, _queue.currentOccurrenceIdentity) &&
+        mode == _queue.repeatMode && mode != RepeatMode.repeatOne &&
+        session == _manager.bringupState.sessionToken;
+  }
+
+  VoidCallback _nextUpAction(VoidCallback action) {
+    final isCurrent = _nextUpRequestGuard();
+    return () { if (_showNextUp && isCurrent()) action(); };
+  }
+
   Future<void> _handleNextUpPlay() async {
-    if (_isNextUpAdvancing) return;
+    final isCurrent = _nextUpRequestGuard();
+    if (_isNextUpAdvancing || !_showNextUp || !isCurrent()) return;
     if (!_hasDistinctQueueNextItem()) {
       _handleNextUpCancel();
       return;
@@ -2827,7 +2854,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
     _isNextUpAdvancing = true;
     setState(() => _showNextUp = false);
     try {
-      if (!await _checkStillWatching()) return;
+      if (!await _checkStillWatching() || !isCurrent()) return;
       // The next item, not the next chapter, even when the card came up
       // during one.
       await _manager.nextInQueueAsFinished();
@@ -4631,6 +4658,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
                         ),
                       if (_showNextUp && _nextUpItem != null)
                         NextUpOverlay(
+                          key: ValueKey(_nextUpGeneration),
                           nextItem: _nextUpItem!,
                           isMinimal:
                               _prefs.get(UserPreferences.nextUpBehavior) ==
@@ -4648,20 +4676,21 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
                                 )
                               : null,
                           timeoutMs: _prefs.get(UserPreferences.nextUpTimeout),
-                          onPlayNext: _handleNextUpPlay,
+                          onPlayNext: _nextUpAction(_handleNextUpPlay),
                           // TV dismisses with Back, so its X exits the player.
                           onDismiss: PlatformDetection.isTV
-                              ? _handleNextUpCancel
-                              : _handleNextUpDismiss,
+                              ? _nextUpAction(_handleNextUpCancel)
+                              : _nextUpAction(_handleNextUpDismiss),
                           onTimeout:
                               _prefs.get(UserPreferences.autoplayNextEpisode)
-                              ? _handleNextUpPlay
-                              : _handleNextUpCancel,
+                              ? _nextUpAction(_handleNextUpPlay)
+                              : _nextUpAction(_handleNextUpCancel),
                           focusNode: _tvNextUpPlayFocus,
                           dismissFocusNode: _tvNextUpDismissFocus,
                         )
                       else if (_showNextUp && _nextAirDate != null)
                         NextUpOverlay.airDate(
+                          key: ValueKey(_nextUpGeneration),
                           airDate: _nextAirDate!,
                           airDateTitle: _nextAirDateTitle,
                           reminder: _nextAirDateReminder,
@@ -4671,8 +4700,8 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
                           timeoutMs: _prefs.get(UserPreferences.nextUpTimeout),
                           // The episode has ended, so there's nothing to go
                           // back to.
-                          onDismiss: _handleNextUpCancel,
-                          onTimeout: _handleNextUpCancel,
+                          onDismiss: _nextUpAction(_handleNextUpCancel),
+                          onTimeout: _nextUpAction(_handleNextUpCancel),
                           focusNode: _tvNextUpPlayFocus,
                           dismissFocusNode: _tvNextUpDismissFocus,
                         ),

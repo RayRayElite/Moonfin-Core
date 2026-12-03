@@ -321,7 +321,20 @@ class _VideoQueuePanelState extends State<VideoQueuePanel> {
                     Expanded(
                       child: items.isEmpty
                           ? Center(child: Text(l10n.queueIsEmpty))
-                          : ListView.builder(
+                          : ScrollConfiguration(
+                              behavior: ScrollConfiguration.of(context).copyWith(scrollbars: false),
+                              child: RawScrollbar(
+                                key: const ValueKey('queue-scrollbar'),
+                                controller: _scroll,
+                                thumbVisibility: true,
+                                interactive: true,
+                                thickness: 6,
+                                radius: const Radius.circular(2),
+                                thumbColor: Colors.white30,
+                                crossAxisMargin: 5,
+                                minThumbLength: 24,
+                                padding: EdgeInsets.zero,
+                                child: ListView.builder(
                               controller: _scroll,
                               padding: const EdgeInsets.symmetric(
                                 horizontal: 20,
@@ -371,6 +384,8 @@ class _VideoQueuePanelState extends State<VideoQueuePanel> {
                                       : () => _select(index, raw, epoch),
                                 );
                               },
+                                ),
+                              ),
                             ),
                     ),
                   ],

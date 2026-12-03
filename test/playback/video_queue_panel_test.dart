@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'package:flutter/gestures.dart';
 
 import 'package:get_it/get_it.dart';
 import 'package:jellyfin_preference/jellyfin_preference.dart';
@@ -62,6 +63,43 @@ Widget host(
 );
 
 void main() {
+  testWidgets('long queue has a draggable mouse scrollbar without losing lazy or touch navigation', (tester) async {
+    final items = List.generate(1239, (i) => movie('$i', 'Entry $i'));
+    final queue = QueueService()..setQueue(items);
+    addTearDown(queue.dispose);
+    final current = queue.currentOccurrenceIdentity;
+    await tester.pumpWidget(host(queue));
+    await tester.pumpAndSettle();
+    final bar = find.byKey(const ValueKey('queue-scrollbar'));
+    expect(bar, findsOneWidget);
+    final widget = tester.widget<RawScrollbar>(bar);
+    expect(widget.interactive, isTrue);
+    expect(widget.thumbVisibility, isTrue);
+    final controller = widget.controller!;
+    final rect = tester.getRect(bar);
+    final drag = await tester.startGesture(
+      Offset(rect.right - 8, rect.top + 12), kind: PointerDeviceKind.mouse);
+    await tester.pump(const Duration(milliseconds: 200));
+    await drag.moveTo(Offset(rect.right - 8, rect.bottom - 12));
+    await drag.up();
+    await drag.removePointer();
+    await tester.pumpAndSettle();
+    expect(controller.offset, greaterThan(controller.position.maxScrollExtent * .75));
+    expect(find.byType(PlayerMediaRow).evaluate().length, lessThan(30));
+    expect(queue.currentIndex, 0);
+    expect(queue.currentOccurrenceIdentity, same(current));
+    final beforeTouch = controller.offset;
+    await tester.drag(find.byType(ListView), const Offset(0, 180));
+    await tester.pumpAndSettle();
+    expect(controller.offset, lessThan(beforeTouch));
+    expect(queue.currentOccurrenceIdentity, same(current));
+    await tester.tap(find.byKey(const ValueKey('queue-jump-current')));
+    await tester.pumpAndSettle();
+    expect(controller.offset, 0);
+    expect(queue.currentOccurrenceIdentity, same(current));
+  });
+
+
   for (final scale in [1.0, 2.0]) {
     testWidgets('constrained header stays scrollable with a usable queue scale=$scale', (tester) async {
       tester.view.physicalSize = const Size(240, 200);

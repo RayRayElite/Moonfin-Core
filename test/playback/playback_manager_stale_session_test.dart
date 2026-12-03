@@ -596,6 +596,42 @@ void main() {
     expect(service.stoppedResolutions.single.playSessionId, 'session-1');
   });
 
+  test('Repeat One completion owns exactly one restart despite repeated completion pulses', () async {
+    final backend = _TestBackend();
+    final manager = _manager(backend, _TestResolver(), _TestService());
+    addTearDown(manager.dispose);
+    var now = DateTime.utc(2026, 12, 3);
+    manager.clock = () => now;
+    final a = {'Id': 'a', 'Type': 'Episode'};
+    await manager.playItems([a, {'Id': 'b', 'Type': 'Episode'}]);
+    manager.toggleRepeat();
+    manager.toggleRepeat();
+    final occurrence = manager.queueService.currentOccurrenceIdentity;
+    now = now.add(const Duration(seconds: 10));
+    backend.currentPosition = const Duration(minutes: 30);
+    manager.state.setPosition(const Duration(minutes: 30));
+    final stopped = backend.stopCalls;
+    final gate = Completer<void>();
+    backend..stopGate = gate..stopEntered = Completer<void>();
+    final reopened = Completer<void>();
+    backend.onPlay = (count) { if (count == 2) reopened.complete(); };
+    backend.emitCompleted();
+    backend.emitCompleted();
+    await backend.stopEntered!.future;
+    backend.emitCompleted();
+    gate.complete();
+    await reopened.future;
+    await Future<void>.delayed(Duration.zero);
+    backend.emitCompleted(); // Old late pulse is too soon for the new playback.
+    await Future<void>.delayed(Duration.zero);
+    expect(backend.playedUrls, hasLength(2));
+    expect(backend.stopCalls, stopped + 1);
+    expect(backend.startPositions.last, Duration.zero);
+    expect(manager.queueService.currentIndex, 0);
+    expect(manager.queueService.currentOccurrenceIdentity, same(occurrence));
+    expect(manager.queueService.repeatMode, RepeatMode.repeatOne);
+  });
+
   test('video queue modes preserve active backend progress and repeated occurrences', () async {
     final backend = _TestBackend();
     final manager = _manager(backend, _TestResolver(), _TestService());

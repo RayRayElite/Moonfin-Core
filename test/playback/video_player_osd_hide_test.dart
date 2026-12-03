@@ -1270,6 +1270,99 @@ void main() {
     await tester.pumpWidget(const SizedBox());
   }, variant: TargetPlatformVariant.only(TargetPlatform.windows));
 
+  for (final repeatOne in [true, false]) {
+    testWidgets('automatic Next Up respects repeat mode one=$repeatOne', (tester) async {
+      final prefs = GetIt.instance<UserPreferences>();
+      await prefs.set(UserPreferences.nextUpBehavior, NextUpBehavior.extended);
+      await prefs.set(UserPreferences.nextUpTimeout, 2000);
+      const a = AggregatedItem(id: 'ep1', serverId: 'server', rawData: {'Id': 'ep1', 'Type': 'Episode', 'SeriesId': 'series', 'Name': 'Episode 1'});
+      const b = AggregatedItem(id: 'ep2', serverId: 'server', rawData: {'Id': 'ep2', 'Type': 'Episode', 'SeriesId': 'series', 'Name': 'Episode 2'});
+      manager.queueService.setQueue([a, b]);
+      manager.toggleRepeat();
+      if (repeatOne) manager.toggleRepeat();
+      await mountPlayer(tester);
+      manager.state.setDuration(const Duration(seconds: 10));
+      manager.state.setPosition(const Duration(milliseconds: 9500));
+      await tester.pump();
+      await tester.pump();
+      final visible = find.byType(NextUpOverlay).evaluate().isNotEmpty;
+      final suppressed = manager.suppressAutoNext;
+      await tester.pumpWidget(const SizedBox());
+      expect(visible, !repeatOne);
+      expect(suppressed, !repeatOne);
+    });
+  }
+
+  for (final changeAfterCallback in [false, true]) {
+    testWidgets('stale Next Up countdown cannot restart after Repeat One change after=$changeAfterCallback', (tester) async {
+      final prefs = GetIt.instance<UserPreferences>();
+      await prefs.set(UserPreferences.nextUpBehavior, NextUpBehavior.extended);
+      await prefs.set(UserPreferences.nextUpTimeout, 2000);
+      await prefs.set(UserPreferences.autoplayNextEpisode, true);
+      const a = AggregatedItem(id: 'ep1', serverId: 'server', rawData: {'Id': 'ep1', 'Type': 'Episode', 'SeriesId': 'series'});
+      const b = AggregatedItem(id: 'ep2', serverId: 'server', rawData: {'Id': 'ep2', 'Type': 'Episode', 'SeriesId': 'series'});
+      manager.queueService.setQueue([a, b]);
+      manager.toggleRepeat();
+      await mountPlayer(tester);
+      manager.state.setDuration(const Duration(seconds: 10));
+      manager.state.setPosition(const Duration(milliseconds: 9500));
+      await tester.pump();
+      await tester.pump();
+      final old = tester.widget<NextUpOverlay>(find.byType(NextUpOverlay));
+      if (!changeAfterCallback) manager.toggleRepeat();
+      old.onTimeout!();
+      if (changeAfterCallback) manager.toggleRepeat();
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 3));
+      final calls = manager.finishedNextInQueueCalls;
+      await tester.pumpWidget(const SizedBox());
+      expect(calls, 0);
+      expect(manager.queueService.currentIndex, 0);
+      expect(manager.suppressAutoNext, isFalse);
+    });
+  }
+
+  testWidgets('mode changes invalidate old previews and start a fresh Repeat All countdown', (tester) async {
+    final prefs = GetIt.instance<UserPreferences>();
+    await prefs.set(UserPreferences.nextUpBehavior, NextUpBehavior.extended);
+    await prefs.set(UserPreferences.nextUpTimeout, 2000);
+    await prefs.set(UserPreferences.autoplayNextEpisode, true);
+    const a = AggregatedItem(id: 'ep1', serverId: 'server', rawData: {'Id': 'ep1', 'Type': 'Episode', 'SeriesId': 'series'});
+    const b = AggregatedItem(id: 'ep2', serverId: 'server', rawData: {'Id': 'ep2', 'Type': 'Episode', 'SeriesId': 'series'});
+    manager.queueService.setQueue([a, b]);
+    manager.toggleRepeat();
+    await mountPlayer(tester);
+    manager.state.setDuration(const Duration(seconds: 10));
+    manager.state.setPosition(const Duration(milliseconds: 9500));
+    await tester.pump();
+    await tester.pump();
+    final old = tester.widget<NextUpOverlay>(find.byType(NextUpOverlay));
+    await tester.pump(const Duration(milliseconds: 500));
+    manager.toggleRepeat();
+    await tester.pump();
+    expect(find.byType(NextUpOverlay), findsNothing);
+    manager.toggleRepeat();
+    manager.toggleRepeat();
+    await tester.pump();
+    manager.state.setPosition(const Duration(milliseconds: 9600));
+    await tester.pump();
+    await tester.pump();
+    final fresh = tester.widget<NextUpOverlay>(find.byType(NextUpOverlay));
+    expect(fresh.key, isNot(old.key));
+    old.onTimeout!();
+    old.onDismiss();
+    await tester.pump();
+    expect(manager.finishedNextInQueueCalls, 0);
+    expect(find.byType(NextUpOverlay), findsOneWidget);
+    await tester.pump(const Duration(milliseconds: 1700));
+    expect(manager.finishedNextInQueueCalls, 0);
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.pump();
+    expect(manager.finishedNextInQueueCalls, 1);
+    expect(manager.queueService.currentIndex, 1);
+    await tester.pumpWidget(const SizedBox());
+  });
+
   group('TV Next Up during outro', () {
     setUp(() {
       PlatformDetection.setTvMode(true);
