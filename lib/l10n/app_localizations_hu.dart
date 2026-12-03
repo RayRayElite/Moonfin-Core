@@ -1670,6 +1670,15 @@ class AppLocalizationsHu extends AppLocalizations {
   String get goToSeries => 'Ugrás a sorozathoz';
 
   @override
+  String get goToAlbum => 'Go to Album';
+
+  @override
+  String get goToArtist => 'Go to Artist';
+
+  @override
+  String get goToAlbumOrArtist => 'Go to Album or Artist';
+
+  @override
   String get editMetadata => 'Metaadatok szerkesztése';
 
   @override
@@ -5268,13 +5277,14 @@ class AppLocalizationsHu extends AppLocalizations {
   String get mediaBarSortDefault => 'Source Default';
 
   @override
-  String get mediaBarSortRandom => 'Random';
+  String get mediaBarSortRandom => 'Véletlenszerű';
 
   @override
-  String get mediaBarSortDateAddedNewest => 'Date Added (Newest First)';
+  String get mediaBarSortDateAddedNewest => 'Hozzáadás dátuma (legújabb elöl)';
 
   @override
-  String get mediaBarSortDateAddedOldest => 'Date Added (Oldest First)';
+  String get mediaBarSortDateAddedOldest =>
+      'Hozzáadás dátuma (legrégebbi elöl)';
 
   @override
   String get mediaBarSortReleaseDateNewest => 'Release Date (Newest First)';
@@ -13346,6 +13356,13 @@ class AppLocalizationsHu extends AppLocalizations {
       'Plays 5.1 and 7.1 audio as 3D stereo, so surround sound comes from around you. Only used while headphones are connected.';
 
   @override
+  String get atmosSpeakerLayout => 'Atmos speaker layout';
+
+  @override
+  String get atmosSpeakerLayoutDescription =>
+      'Keeps Dolby Atmos on videos the Apple TV decodes itself, such as AV1. Pick the speaker layout of your receiver or soundbar, or leave it off if it has no Atmos.';
+
+  @override
   String get loudnessTarget => 'Loudness target';
 
   @override
@@ -19158,7 +19175,7 @@ class AppLocalizationsHu extends AppLocalizations {
       'Display the original title on library items when it differs from the localized title';
 
   @override
-  String get originalTitleModeOff => 'Off';
+  String get originalTitleModeOff => 'Ki';
 
   @override
   String get originalTitleModeReplace => 'Show Original Title';

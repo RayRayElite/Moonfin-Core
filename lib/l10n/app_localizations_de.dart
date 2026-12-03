@@ -69,32 +69,32 @@ class AppLocalizationsDe extends AppLocalizations {
   }
 
   @override
-  String get absApiKey => 'API Key';
+  String get absApiKey => 'API Schlüssel';
 
   @override
   String get absApiKeyHint =>
-      'Make one in Audiobookshelf under Settings > API Keys, then paste it here.';
+      'Erstellen Sie einen API Schlüssel in Audiobookshelf unter Einstellungen > API Schlüssel und fügen Sie ihn anschließend hier ein.';
 
   @override
   String get absOpenId => 'OpenID';
 
   @override
   String get absOpenIdIntro =>
-      'Sign in on your server\'s sign-in page in the browser. Moonfin finishes signing in once the page sends you back.';
+      'Melden Sie sich im Browser auf der Anmeldeseite Ihres Servers an. Moonfin schließt die Anmeldung ab, sobald die Seite Sie zurückleitet.';
 
   @override
   String get absOpenIdWaiting =>
-      'Finish signing in on the page that opened in your browser.';
+      'Schließen Sie die Anmeldung auf der Seite ab, die sich in Ihrem Browser geöffnet hat.';
 
   @override
-  String get absOpenIdOpen => 'Open Sign-in Page';
+  String get absOpenIdOpen => 'Anmeldeseite öffnen';
 
   @override
-  String get absOpenIdOpenAgain => 'Open It Again';
+  String get absOpenIdOpenAgain => 'Erneut öffnen';
 
   @override
   String absOpenIdRedirectRefused(String address) {
-    return 'Audiobookshelf didn\'t accept Moonfin\'s sign-in address. An admin has to add $address to Allowed Mobile Redirect URIs in Audiobookshelf\'s authentication settings.';
+    return 'Audiobookshelf hat die Anmeldeadresse von Moonfin nicht akzeptiert. Ein Admin muss $address in den Authentifizierungseinstellungen von Audiobookshelf unter Zulässige mobile Weiterleitungs-URIs hinzufügen.';
   }
 
   @override
@@ -199,17 +199,17 @@ class AppLocalizationsDe extends AppLocalizations {
   String get accountActive => 'Aktiv';
 
   @override
-  String get profilePictureChange => 'Change picture';
+  String get profilePictureChange => 'Profilbild ändern';
 
   @override
-  String get profilePictureRemove => 'Remove picture';
+  String get profilePictureRemove => 'Profilbild entfernen';
 
   @override
-  String get profilePictureEditHint => 'Change profile picture';
+  String get profilePictureEditHint => 'Profilbild verändern';
 
   @override
   String profilePictureUnsupported(String server) {
-    return 'This image can\'t be used as a profile picture on $server';
+    return 'Dieses Bild kann nicht als Profilbild auf $server verwendet werden';
   }
 
   @override
@@ -1736,6 +1736,15 @@ class AppLocalizationsDe extends AppLocalizations {
 
   @override
   String get goToSeries => 'Zur gesamten Serie';
+
+  @override
+  String get goToAlbum => 'Go to Album';
+
+  @override
+  String get goToArtist => 'Go to Artist';
+
+  @override
+  String get goToAlbumOrArtist => 'Go to Album or Artist';
 
   @override
   String get editMetadata => 'Metadaten bearbeiten';
@@ -5330,7 +5339,7 @@ class AppLocalizationsDe extends AppLocalizations {
   String get mediaBarSourceRandom => 'Zufall';
 
   @override
-  String get mediaBarSortOrder => 'Sort Order';
+  String get mediaBarSortOrder => 'Sortierreihenfolge';
 
   @override
   String get mediaBarSortOrderDescription =>
@@ -5340,13 +5349,13 @@ class AppLocalizationsDe extends AppLocalizations {
   String get mediaBarSortDefault => 'Source Default';
 
   @override
-  String get mediaBarSortRandom => 'Random';
+  String get mediaBarSortRandom => 'Zufällig';
 
   @override
-  String get mediaBarSortDateAddedNewest => 'Date Added (Newest First)';
+  String get mediaBarSortDateAddedNewest => 'Hinzugefügt am (neueste zuerst)';
 
   @override
-  String get mediaBarSortDateAddedOldest => 'Date Added (Oldest First)';
+  String get mediaBarSortDateAddedOldest => 'Hinzugefügt am (älteste zuerst)';
 
   @override
   String get mediaBarSortReleaseDateNewest => 'Release Date (Newest First)';
@@ -13460,6 +13469,13 @@ class AppLocalizationsDe extends AppLocalizations {
       'Plays 5.1 and 7.1 audio as 3D stereo, so surround sound comes from around you. Only used while headphones are connected.';
 
   @override
+  String get atmosSpeakerLayout => 'Atmos speaker layout';
+
+  @override
+  String get atmosSpeakerLayoutDescription =>
+      'Keeps Dolby Atmos on videos the Apple TV decodes itself, such as AV1. Pick the speaker layout of your receiver or soundbar, or leave it off if it has no Atmos.';
+
+  @override
   String get loudnessTarget => 'Loudness target';
 
   @override
@@ -19340,7 +19356,7 @@ class AppLocalizationsDe extends AppLocalizations {
       'Display the original title on library items when it differs from the localized title';
 
   @override
-  String get originalTitleModeOff => 'Off';
+  String get originalTitleModeOff => 'Aus';
 
   @override
   String get originalTitleModeReplace => 'Show Original Title';

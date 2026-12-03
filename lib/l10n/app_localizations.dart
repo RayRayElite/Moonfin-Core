@@ -2962,6 +2962,24 @@ abstract class AppLocalizations {
   /// **'Go to Series'**
   String get goToSeries;
 
+  /// Now Playing menu entry that opens the album of the playing track
+  ///
+  /// In en, this message translates to:
+  /// **'Go to Album'**
+  String get goToAlbum;
+
+  /// Now Playing menu entry that opens the artist of the playing track
+  ///
+  /// In en, this message translates to:
+  /// **'Go to Artist'**
+  String get goToArtist;
+
+  /// Tooltip of the Now Playing button that lists the playing track's album and artists to open
+  ///
+  /// In en, this message translates to:
+  /// **'Go to Album or Artist'**
+  String get goToAlbumOrArtist;
+
   /// Action button label to edit item metadata
   ///
   /// In en, this message translates to:
@@ -23259,6 +23277,18 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Plays 5.1 and 7.1 audio as 3D stereo, so surround sound comes from around you. Only used while headphones are connected.'**
   String get binauralHeadphonesSubtitle;
+
+  /// Apple TV setting for the Dolby Atmos speaker layout of the receiver or soundbar. Atmos is a product name
+  ///
+  /// In en, this message translates to:
+  /// **'Atmos speaker layout'**
+  String get atmosSpeakerLayout;
+
+  /// Description for the Atmos speaker layout setting. Atmos and AV1 are names and stay as is
+  ///
+  /// In en, this message translates to:
+  /// **'Keeps Dolby Atmos on videos the Apple TV decodes itself, such as AV1. Pick the speaker layout of your receiver or soundbar, or leave it off if it has no Atmos.'**
+  String get atmosSpeakerLayoutDescription;
 
   /// Apple player setting that raises quietly mixed movies and shows to a chosen loudness
   ///

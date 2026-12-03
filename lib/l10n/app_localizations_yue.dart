@@ -1636,6 +1636,15 @@ class AppLocalizationsYue extends AppLocalizations {
   String get goToSeries => '前往系列';
 
   @override
+  String get goToAlbum => 'Go to Album';
+
+  @override
+  String get goToArtist => 'Go to Artist';
+
+  @override
+  String get goToAlbumOrArtist => 'Go to Album or Artist';
+
+  @override
   String get editMetadata => '編輯元數據';
 
   @override
@@ -5154,10 +5163,10 @@ class AppLocalizationsYue extends AppLocalizations {
   String get mediaBarSortRandom => 'Random';
 
   @override
-  String get mediaBarSortDateAddedNewest => 'Date Added (Newest First)';
+  String get mediaBarSortDateAddedNewest => '加入日期（由新到舊）';
 
   @override
-  String get mediaBarSortDateAddedOldest => 'Date Added (Oldest First)';
+  String get mediaBarSortDateAddedOldest => '加入日期（由舊到新）';
 
   @override
   String get mediaBarSortReleaseDateNewest => 'Release Date (Newest First)';
@@ -12928,6 +12937,13 @@ class AppLocalizationsYue extends AppLocalizations {
       'Plays 5.1 and 7.1 audio as 3D stereo, so surround sound comes from around you. Only used while headphones are connected.';
 
   @override
+  String get atmosSpeakerLayout => 'Atmos speaker layout';
+
+  @override
+  String get atmosSpeakerLayoutDescription =>
+      'Keeps Dolby Atmos on videos the Apple TV decodes itself, such as AV1. Pick the speaker layout of your receiver or soundbar, or leave it off if it has no Atmos.';
+
+  @override
   String get loudnessTarget => 'Loudness target';
 
   @override
@@ -18693,7 +18709,7 @@ class AppLocalizationsYue extends AppLocalizations {
       'Display the original title on library items when it differs from the localized title';
 
   @override
-  String get originalTitleModeOff => 'Off';
+  String get originalTitleModeOff => '關';
 
   @override
   String get originalTitleModeReplace => 'Show Original Title';
@@ -26117,6 +26133,9 @@ class AppLocalizationsYueCn extends AppLocalizationsYue {
 
   @override
   String get sharedKeep => '保持';
+
+  @override
+  String get originalTitleModeOff => '离开';
 }
 
 /// The translations for Yue Chinese Cantonese, as used in Hong Kong (`yue_HK`).
@@ -33530,4 +33549,7 @@ class AppLocalizationsYueHk extends AppLocalizationsYue {
 
   @override
   String get sharedKeep => '保持';
+
+  @override
+  String get originalTitleModeOff => '離開';
 }
