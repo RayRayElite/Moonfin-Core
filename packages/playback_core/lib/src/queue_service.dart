@@ -14,6 +14,26 @@ class QueueSource {
   final QueueSourceKind kind;
 }
 
+/// The explicitly selected playlist from which a live queue was started.
+///
+/// Source provenance only: queue edits, shuffle and item progress do not change
+/// this identity or imply the live queue still matches the saved playlist.
+/// Identifiers are scoped to the existing server connection and signed-in user;
+/// no credentials, endpoints or durable session state belong here.
+class PlaylistQueueOrigin extends QueueSource {
+  const PlaylistQueueOrigin({
+    required this.playlistId,
+    required this.serverId,
+    required this.userId,
+    this.name,
+  }) : super.playlist();
+
+  final String playlistId;
+  final String serverId;
+  final String userId;
+  final String? name;
+}
+
 class QueueService {
   final List<dynamic> _items = [];
   final List<dynamic> _originalOrder = [];
@@ -38,6 +58,10 @@ class QueueService {
   }
 
   QueueSource? get source => _source;
+
+  /// Rich context is derived from the same value used for queue visibility.
+  PlaylistQueueOrigin? get origin =>
+      _source is PlaylistQueueOrigin ? _source as PlaylistQueueOrigin : null;
 
   final _queueChangedController = StreamController<void>.broadcast();
 

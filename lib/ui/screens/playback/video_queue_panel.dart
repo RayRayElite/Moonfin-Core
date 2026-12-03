@@ -146,6 +146,8 @@ class _VideoQueuePanelState extends State<VideoQueuePanel> {
       builder: (context, _) {
         final items = widget.queue.items;
         final l10n = AppLocalizations.of(context);
+        final name = widget.queue.origin?.name?.trim();
+        final hasName = name != null && name.isNotEmpty;
         return LayoutBuilder(
           builder: (context, constraints) => Align(
             alignment: Alignment.topCenter,
@@ -155,6 +157,7 @@ class _VideoQueuePanelState extends State<VideoQueuePanel> {
               height: math.min(
                 constraints.maxHeight,
                 64 +
+                    (hasName ? MediaQuery.textScalerOf(context).scale(20) + 12 : 0) +
                     math.max(1, items.length) * _rowExtent +
                     (_failed ? 24 : 0) +
                     (_busy ? 2 : 0),
@@ -165,6 +168,27 @@ class _VideoQueuePanelState extends State<VideoQueuePanel> {
                     .copyWith(color: Colors.white),
                 child: Column(
                   children: [
+                    if (hasName)
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(20, 4, 20, 8),
+                        child: Align(
+                          alignment: AlignmentDirectional.centerStart,
+                          child: Tooltip(
+                            message: name,
+                            child: Text(
+                              name,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                color: Colors.white,
+                                fontSize: 16,
+                                height: 1.25,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
                     if (_failed)
                       Semantics(liveRegion: true, child: Text(l10n.error)),
                     if (_busy) const LinearProgressIndicator(minHeight: 2),

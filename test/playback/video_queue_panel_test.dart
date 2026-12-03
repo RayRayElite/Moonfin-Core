@@ -54,6 +54,47 @@ Widget host(
 );
 
 void main() {
+  testWidgets('playlist name is live queue context without replacing occurrence counter', (tester) async {
+    final queue = QueueService();
+    addTearDown(queue.dispose);
+    const origin = PlaylistQueueOrigin(playlistId: 'p', serverId: 's', userId: 'u', name: 'Mixed favourites');
+    queue.setQueue([movie('a', 'Movie A'), movie('b', 'Movie B')], startIndex: 1, source: origin);
+    await tester.pumpWidget(host(queue));
+    expect(find.text('Mixed favourites'), findsOneWidget);
+    expect(find.text('2 / 2'), findsOneWidget);
+    queue.setQueue([movie('c', 'Movie C')]);
+    await tester.pump();
+    expect(find.text('Mixed favourites'), findsNothing);
+    expect(find.text('1 / 1'), findsOneWidget);
+  });
+
+  testWidgets('long playlist names remain bounded above a large live queue', (tester) async {
+    tester.view.physicalSize = const Size(320, 720);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final queue = QueueService();
+    addTearDown(queue.dispose);
+    final name = List.filled(30, 'Long playlist name').join(' ');
+    queue.setQueue(List.generate(1239, (i) => movie('$i', 'Movie $i')),
+      startIndex: 1204, source: PlaylistQueueOrigin(
+        playlistId: 'p', serverId: 's', userId: 'u', name: name));
+    await tester.pumpWidget(host(queue));
+    await tester.pumpAndSettle();
+    final title = tester.widget<Text>(find.text(name));
+    expect(title.maxLines, 1);
+    expect(title.overflow, TextOverflow.ellipsis);
+    expect(find.text('1205 / 1239'), findsOneWidget);
+    expect(find.byKey(const ValueKey('queue-item-1204')), findsOneWidget);
+    expect(find.byType(PlayerMediaRow).evaluate().length, lessThan(20));
+    expect(tester.takeException(), isNull);
+    queue.setQueue([movie('ordinary', 'Ordinary movie')],
+      source: const PlaylistQueueOrigin(playlistId: 'unknown-name', serverId: 's', userId: 'u'));
+    await tester.pumpAndSettle();
+    expect(find.text(name), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
   for (final enabled in [false, true]) {
     testWidgets('shared Episode-style rows retain default focus policy enabled=$enabled', (tester) async {
       final node = FocusNode();
