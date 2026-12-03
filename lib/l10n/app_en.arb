@@ -2876,6 +2876,34 @@
       }
     }
   },
+  "queueJumpToCurrent": "Jump to current item",
+  "@queueJumpToCurrent": {
+    "description": "Action in the playback queue that scrolls to the active queue occurrence without changing playback"
+  },
+  "queueRepeatOff": "Repeat: off",
+  "@queueRepeatOff": {
+    "description": "Playback queue repeat control tooltip when repeat is disabled; activating cycles to repeat all"
+  },
+  "queueRepeatAll": "Repeat: all",
+  "@queueRepeatAll": {
+    "description": "Playback queue repeat control tooltip when the whole queue repeats; activating cycles to repeat one"
+  },
+  "queueRepeatOne": "Repeat: one",
+  "@queueRepeatOne": {
+    "description": "Playback queue repeat control tooltip when the current item repeats; activating turns repeat off"
+  },
+  "queueReadOnlyCoordinated": "Group playback controls this queue. You can browse, but cannot change it.",
+  "@queueReadOnlyCoordinated": {
+    "description": "Read-only video queue explanation during SyncPlay or watch-party coordinated playback"
+  },
+  "queueReadOnlyRemote": "Playback is controlled on another device. This queue is read-only.",
+  "@queueReadOnlyRemote": {
+    "description": "Read-only video queue explanation when casting owns playback transport"
+  },
+  "queueReadOnlyOffline": "Queue controls are unavailable for this offline playback.",
+  "@queueReadOnlyOffline": {
+    "description": "Explains read-only queue controls for unsupported raw offline playback; not a general restriction on downloaded library media"
+  },
   "playerQueue": "Playback queue",
   "playerQueueScope": "Playback queue visibility",
   "@playerQueueScope": {

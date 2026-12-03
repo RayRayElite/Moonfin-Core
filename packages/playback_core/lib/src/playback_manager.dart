@@ -281,11 +281,17 @@ class PlaybackManager implements AudioOwnable {
   bool get _isManualNexting => _manualNavigationOwner != null;
   Object? _legacyQueueSelectionOwner;
   Completer<void>? _queueNavigationChanged;
+  final _queueNavigationChanges = StreamController<void>.broadcast();
+
+  /// Stop and navigation ownership changes. Combine with queue and bringup
+  /// updates when presenting the live availability of queue actions.
+  Stream<void> get queueNavigationChanges => _queueNavigationChanges.stream;
 
   void _notifyQueueNavigationChanged() {
     final waiting = _queueNavigationChanged;
     _queueNavigationChanged = null;
     waiting?.complete();
+    if (!_queueNavigationChanges.isClosed) _queueNavigationChanges.add(null);
   }
   bool suppressAutoNext = false;
   bool autoAdvanceEnabled = true;
@@ -302,7 +308,13 @@ class PlaybackManager implements AudioOwnable {
   Future<void> Function()? _onOfflineStop;
   Future<void> Function(String url)? _onOfflineAutoNext;
   Map<String, Map<String, dynamic>> _offlineMetadataByUrl = {};
-  Future<bool>? _stopInFlight;
+  Future<bool>? _stopInFlightValue;
+  Future<bool>? get _stopInFlight => _stopInFlightValue;
+  set _stopInFlight(Future<bool>? value) {
+    if (identical(_stopInFlightValue, value)) return;
+    _stopInFlightValue = value;
+    _notifyQueueNavigationChanged();
+  }
   int _playbackSessionToken = 0;
   // Unlike the request token, this survives stream and player rebuilds.
   int _subtitleDelaySessionId = 0;
@@ -5029,6 +5041,23 @@ class PlaybackManager implements AudioOwnable {
     }
   }
 
+  /// Strict live-video mode actions; legacy audio/CarPlay toggles retain their
+  /// existing contracts. Never reorder a queue while a startup owns its cursor.
+  bool get canChangeQueueModes => canNavigateQueue && queueService.length > 0 &&
+      !bringupState.phase.isInProgress && _stopInFlight == null;
+
+  bool tryToggleQueueShuffle() {
+    if (!canChangeQueueModes || queueService.length < 2) return false;
+    toggleShuffle();
+    return true;
+  }
+
+  bool tryToggleQueueRepeat() {
+    if (!canChangeQueueModes) return false;
+    toggleRepeat();
+    return true;
+  }
+
   void toggleRepeat() {
     queueService.toggleRepeat();
     state.setRepeatMode(queueService.repeatMode);
@@ -6417,6 +6446,7 @@ class PlaybackManager implements AudioOwnable {
     _endLiveStallWatch();
     _stopProgressTimer();
     _disposeStreamSubs();
+    _queueNavigationChanges.close();
     _backendChangedController.close();
     _bringupStateController.close();
     _sessionEndedController.close();

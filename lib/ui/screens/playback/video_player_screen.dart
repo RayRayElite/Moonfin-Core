@@ -8247,6 +8247,20 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
       _syncPlayManager?.state.enabled != true &&
       _watchParty?.controlsPlayback != true && !_castOwnsTransport;
 
+  bool _canChangeQueueModes() => _canNavigateQueue() && _manager.canChangeQueueModes;
+
+  String? _queueReadOnlyReason(AppLocalizations l10n) {
+    if (!mounted) return null;
+    if (_syncPlayManager?.state.enabled == true || _watchParty?.controlsPlayback == true) {
+      return l10n.queueReadOnlyCoordinated;
+    }
+    if (_castOwnsTransport) return l10n.queueReadOnlyRemote;
+    if (_manager.isOfflinePlayback || _queue.currentItem is String) {
+      return l10n.queueReadOnlyOffline;
+    }
+    return null; // A transient startup is not a permanently read-only session.
+  }
+
   void _showQueue() {
     if (_queuePanelOpen || !_queueButtonEligible) return;
     _queuePanelOpen = true;
@@ -8270,7 +8284,12 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
               return const SizedBox.shrink();
             }
             _queuePanelRoute = route;
-            return VideoQueuePanel(
+            final queueL10n = AppLocalizations.of(dialogCtx);
+            return StreamBuilder<void>(
+              stream: _manager.queueNavigationChanges,
+              builder: (context, _) => StreamBuilder<PlaybackBringupState>(
+              stream: _manager.bringupStateStream,
+              builder: (context, _) => VideoQueuePanel(
               queue: _queue,
               imageUrlForItem: (raw) {
                 final data = _rawDataForQueueItem(raw);
@@ -8289,6 +8308,10 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
               },
               showOverview: !_prefs.effectiveHideDetailsMediaDescription,
               canNavigate: _canNavigateQueue,
+              canChangeModes: _canChangeQueueModes,
+              readOnlyReason: () => _queueReadOnlyReason(queueL10n),
+              onShuffle: () async => _canChangeQueueModes() && _manager.tryToggleQueueShuffle(),
+              onRepeat: () async => _canChangeQueueModes() && _manager.tryToggleQueueRepeat(),
               onError: (message) {
                 if (GetIt.instance.isRegistered<LogService>()) {
                   GetIt.instance<LogService>().log(
@@ -8319,6 +8342,8 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
                 if (applied && mounted) _noteViewerActivity();
                 return applied;
               },
+              ),
+              ),
             );
           },
         );

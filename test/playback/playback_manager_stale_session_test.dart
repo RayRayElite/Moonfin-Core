@@ -596,6 +596,64 @@ void main() {
     expect(service.stoppedResolutions.single.playSessionId, 'session-1');
   });
 
+  test('video queue modes preserve active backend progress and repeated occurrences', () async {
+    final backend = _TestBackend();
+    final manager = _manager(backend, _TestResolver(), _TestService());
+    addTearDown(manager.dispose);
+    final a = {'Id': 'a', 'Type': 'Movie'};
+    final b = {'Id': 'b', 'Type': 'Movie'};
+    final source = PlaylistQueueOrigin(playlistId: 'p', serverId: 's', userId: 'u');
+    manager.queueService.setQueue([a, b, a], startIndex: 2, source: source);
+    await manager.startQueuedPlayback();
+    backend.currentPosition = const Duration(seconds: 13);
+    manager.state.setPosition(const Duration(seconds: 13));
+    final stops = backend.stopCalls;
+    final opens = backend.playedUrls.length;
+    expect(manager.tryToggleQueueShuffle(), isTrue);
+    expect(manager.queueService.currentItem, same(a));
+    expect(manager.tryToggleQueueShuffle(), isTrue);
+    expect(manager.queueService.currentIndex, 2);
+    for (final mode in [RepeatMode.repeatAll, RepeatMode.repeatOne, RepeatMode.none]) {
+      expect(manager.tryToggleQueueRepeat(), isTrue);
+      expect(manager.queueService.repeatMode, mode);
+      expect(manager.state.repeatMode, mode);
+    }
+    expect(manager.queueService.source, same(source));
+    expect(manager.state.position, const Duration(seconds: 13));
+    expect(backend.stopCalls, stops);
+    expect(backend.playedUrls, hasLength(opens));
+  });
+
+  test('video queue modes reject pending open stop and raw offline queue', () async {
+    final backend = _TestBackend()..playGate = Completer<void>();
+    final manager = _manager(backend, _TestResolver(), _TestService());
+    addTearDown(manager.dispose);
+    final gate = backend.playGate!;
+    final opened = Completer<void>();
+    backend.onPlay = (_) { if (!opened.isCompleted) opened.complete(); };
+    final a = {'Id': 'a', 'Type': 'Movie'};
+    manager.queueService.setQueue([a, {'Id': 'b', 'Type': 'Movie'}]);
+    final starting = manager.startQueuedPlayback();
+    await opened.future;
+    expect(manager.tryToggleQueueShuffle(), isFalse);
+    expect(manager.tryToggleQueueRepeat(), isFalse);
+    gate.complete();
+    await starting;
+    final stopGate = Completer<void>();
+    backend..stopGate = stopGate..stopEntered = Completer<void>();
+    final stopping = manager.stopForBackground(a);
+    await backend.stopEntered!.future;
+    expect(manager.tryToggleQueueShuffle(), isFalse);
+    expect(manager.tryToggleQueueRepeat(), isFalse);
+    stopGate.complete();
+    await stopping;
+    manager.queueService.setQueue(['file:///fixture/a']);
+    expect(manager.tryToggleQueueShuffle(), isFalse);
+    expect(manager.tryToggleQueueRepeat(), isFalse);
+    manager.queueService.setQueue([]);
+    expect(manager.tryToggleQueueRepeat(), isFalse);
+  });
+
   for (final retainQueue in [false, true]) {
     test('ordinary successful stop retains existing queue policy retain=$retainQueue', () async {
       final backend = _TestBackend();

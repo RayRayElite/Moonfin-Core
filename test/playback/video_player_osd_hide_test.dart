@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/gestures.dart';
 import 'package:moonfin/ui/screens/playback/osd_buttons.dart';
 import 'package:flutter/material.dart';
@@ -160,6 +162,61 @@ class _InParty extends SiloWatchPartyManager {
 class _Users extends Fake implements UserRepository {
   @override
   User? get currentUser => null;
+}
+
+class _GatedQueueBackend extends PlayerBackend {
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+  @override
+  bool get supportsRuntimeTrackSelection => false;
+  @override
+  bool get canRenderBitmapSubtitles => false;
+  @override
+  Future<void> setVolume(double value) async {}
+  @override
+  Future<void> setAudioDelay(double value) async {}
+  @override
+  Future<void> setSubtitleDelay(double value) async {}
+  @override
+  Future<void> setSubtitleRendererMode(SubtitleRendererMode mode) async {}
+  @override
+  Future<void> configureSubtitleStyle({int? textColor, int? backgroundColor,
+    int? strokeColor, double? fontSize, int? fontWeight, double? verticalOffset,
+    double? strokeScale, int? shadowColor, double? shadowOffset,
+    double? shadowBlur, String? fontFamily}) async {}
+
+  final entered = Completer<void>();
+  final release = Completer<void>();
+  @override
+  Future<void> stop() async { entered.complete(); await release.future; }
+  @override
+  Duration get position => Duration.zero;
+  @override
+  Duration get duration => const Duration(minutes: 30);
+  @override
+  Duration get buffer => Duration.zero;
+  @override
+  bool get isPlaying => true;
+  @override
+  bool get isBuffering => false;
+  @override
+  double get playbackSpeed => 1;
+  @override
+  Stream<Duration> get positionStream => const Stream.empty();
+  @override
+  Stream<Duration> get durationStream => const Stream.empty();
+  @override
+  Stream<Duration> get bufferStream => const Stream.empty();
+  @override
+  Stream<bool> get playingStream => const Stream.empty();
+  @override
+  Stream<bool> get bufferingStream => const Stream.empty();
+  @override
+  Stream<bool> get completedStream => const Stream.empty();
+  @override
+  Stream<Map<String, dynamic>>? get errorStream => null;
+  @override
+  void dispose() {}
 }
 
 class _Manager extends PlaybackManager {
@@ -360,6 +417,19 @@ void main() {
       expect(tester.widget<PlayerMediaRow>(row).imageUrl, 'https://server/a/backdrop?tag=wide');
       final image = find.descendant(of: row, matching: find.byType(OfflineAwareImage));
       expect(tester.widget<OfflineAwareImage>(image).imageUrl, 'https://server/a/backdrop?tag=wide');
+      final positionBeforeModes = manager.state.position;
+      for (var i = 0; i < 2; i++) {
+        await tester.tap(find.byKey(const ValueKey('queue-shuffle')));
+        await tester.pumpAndSettle();
+      }
+      expect(manager.queueService.items, orderedEquals(original));
+      expect(manager.queueService.currentIndex, 0);
+      expect(manager.state.position, positionBeforeModes);
+      for (final label in ['Repeat: all', 'Repeat: one', 'Repeat: off']) {
+        await tester.tap(find.byKey(const ValueKey('queue-repeat')));
+        await tester.pumpAndSettle();
+        expect(find.byTooltip(label), findsOneWidget);
+      }
       await tester.tap(find.byTooltip('Next queue item'));
       await tester.pumpAndSettle();
       expect(manager.nextInQueueCalls, 1);
@@ -439,6 +509,69 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byType(VideoQueuePanel), findsNothing);
     expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('queue modes react to stop ownership without queue or bringup events', (tester) async {
+    const a = AggregatedItem(id: 'a', serverId: 'server', rawData: {'Id': 'a', 'Type': 'Movie'});
+    const b = AggregatedItem(id: 'b', serverId: 'server', rawData: {'Id': 'b', 'Type': 'Movie'});
+    final backend = _GatedQueueBackend();
+    manager.setBackend(backend);
+    manager.queueService.setQueue([a, b], source: const QueueSource.playlist());
+    await mountPlayer(tester);
+    await tester.tap(find.byIcon(Icons.playlist_play_rounded));
+    await tester.pumpAndSettle();
+    final revision = manager.queueService.revision;
+    final bringup = manager.bringupState;
+    var bringupEvents = 0;
+    var queueEvents = 0;
+    final bringupSub = manager.bringupStateStream.listen((_) => bringupEvents++);
+    final queueSub = manager.queueService.queueChangedStream.listen((_) => queueEvents++);
+    addTearDown(bringupSub.cancel);
+    addTearDown(queueSub.cancel);
+    IconButton control(String key) => tester.widget<IconButton>(find.byKey(ValueKey(key)));
+    expect(control('queue-shuffle').onPressed, isNotNull);
+    expect(control('queue-repeat').onPressed, isNotNull);
+    final stopping = manager.stopForBackground(a);
+    await tester.pump();
+    await tester.pump();
+    expect(backend.entered.isCompleted, isTrue);
+    final shuffleDisabled = control('queue-shuffle').onPressed == null;
+    final repeatDisabled = control('queue-repeat').onPressed == null;
+    backend.release.complete();
+    await tester.pump();
+    await stopping;
+    await tester.pump();
+    expect(shuffleDisabled, isTrue);
+    expect(repeatDisabled, isTrue);
+    expect(control('queue-shuffle').onPressed, isNotNull);
+    expect(control('queue-repeat').onPressed, isNotNull);
+    expect(manager.queueService.revision, revision);
+    expect(manager.bringupState, same(bringup));
+    expect(bringupEvents, 0);
+    expect(queueEvents, 0);
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pumpAndSettle();
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('coordinated queue explains read-only modes through the real player host', (tester) async {
+    manager.queueService.setQueue([
+      const AggregatedItem(id: 'a', serverId: 'server', rawData: {'Id': 'a', 'Type': 'Movie'}),
+      const AggregatedItem(id: 'b', serverId: 'server', rawData: {'Id': 'b', 'Type': 'Movie'}),
+    ], source: const QueueSource.playlist());
+    GetIt.instance.registerSingleton<SiloWatchPartyManager>(_InParty(manager));
+    await mountPlayer(tester);
+    await tester.tap(find.byIcon(Icons.playlist_play_rounded));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Group playback controls this queue'), findsOneWidget);
+    expect(tester.widget<IconButton>(find.byKey(const ValueKey('queue-shuffle'))).onPressed, isNull);
+    expect(tester.widget<IconButton>(find.byKey(const ValueKey('queue-repeat'))).onPressed, isNull);
+    expect(tester.widget<IconButton>(find.byKey(const ValueKey('queue-jump-current'))).onPressed, isNotNull);
+    await tester.tap(find.byKey(const ValueKey('queue-item-1')));
+    expect(manager.selectedQueueIndices, isEmpty);
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pumpAndSettle();
     await tester.pumpWidget(const SizedBox());
   });
 

@@ -6,7 +6,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:moonfin/preference/user_preferences.dart';
 import 'package:moonfin/ui/screens/playback/player_media_row.dart';
 
-import 'package:flutter/material.dart';
+import 'package:flutter/material.dart' hide RepeatMode;
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:moonfin/data/models/aggregated_item.dart';
@@ -26,6 +26,10 @@ Widget host(
   Future<void> Function()? next,
   Future<void> Function()? previous,
   bool Function()? canNavigate,
+  bool Function()? canChangeModes,
+  Future<bool> Function()? shuffle,
+  Future<bool> Function()? repeat,
+  String? Function()? readOnlyReason,
   Listenable? navigationChanges,
   String? Function(dynamic)? imageUrlForItem,
   bool showOverview = true,
@@ -43,6 +47,10 @@ Widget host(
         imageUrlForItem: imageUrlForItem,
         showOverview: showOverview,
         canNavigate: canNavigate,
+        canChangeModes: canChangeModes,
+        onShuffle: shuffle,
+        onRepeat: repeat,
+        readOnlyReason: readOnlyReason,
         navigationChanges: navigationChanges,
         onError: onError,
         onSelect: selectResult ?? (i) async { await select?.call(i); return true; },
@@ -54,6 +62,139 @@ Widget host(
 );
 
 void main() {
+  testWidgets('transient busy modes do not claim a permanent read-only reason', (tester) async {
+    final queue = QueueService()..setQueue([movie('a', 'A')]);
+    addTearDown(queue.dispose);
+    await tester.pumpWidget(host(queue, canChangeModes: () => false,
+      shuffle: () async => true, repeat: () async => true));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('read-only'), findsNothing);
+    expect(tester.widget<IconButton>(find.byKey(const ValueKey('queue-shuffle'))).onPressed, isNull);
+    expect(tester.widget<IconButton>(find.byKey(const ValueKey('queue-repeat'))).onPressed, isNull);
+    expect(tester.widget<IconButton>(find.byKey(const ValueKey('queue-jump-current'))).onPressed, isNotNull);
+  });
+
+
+  testWidgets('old mode callback cannot change a replacement queue', (tester) async {
+    final a = movie('a', 'A');
+    final queue = QueueService()..setQueue([a, a]);
+    addTearDown(queue.dispose);
+    var calls = 0;
+    await tester.pumpWidget(host(queue, repeat: () async { calls++; queue.toggleRepeat(); return true; }));
+    final oldButton = tester.widget<IconButton>(find.byKey(const ValueKey('queue-repeat')));
+    queue.setQueue([a, a]);
+    oldButton.onPressed!();
+    await tester.pumpAndSettle();
+    expect(calls, 0);
+    expect(queue.repeatMode, RepeatMode.none);
+  });
+
+
+  testWidgets('queue mode buttons follow live state and existing cycle', (tester) async {
+    final queue = QueueService()..setQueue([movie('a', 'A'), movie('b', 'B')]);
+    addTearDown(queue.dispose);
+    await tester.pumpWidget(host(queue,
+      shuffle: () async { queue.toggleShuffle(); return true; },
+      repeat: () async { queue.toggleRepeat(); return true; }));
+    await tester.tap(find.byKey(const ValueKey('queue-shuffle')));
+    await tester.pumpAndSettle();
+    expect(queue.isShuffled, isTrue);
+    expect(tester.widget<IconButton>(find.byKey(const ValueKey('queue-shuffle'))).isSelected, isTrue);
+    for (final label in ['Repeat: all', 'Repeat: one', 'Repeat: off']) {
+      await tester.tap(find.byKey(const ValueKey('queue-repeat')));
+      await tester.pumpAndSettle();
+      expect(find.byTooltip(label), findsOneWidget);
+    }
+    queue.toggleShuffle();
+    queue.toggleRepeat();
+    await tester.pumpAndSettle();
+    expect(tester.widget<IconButton>(find.byKey(const ValueKey('queue-shuffle'))).isSelected, isFalse);
+    expect(find.byTooltip('Repeat: all'), findsOneWidget);
+  });
+
+  testWidgets('explicit current jump stays lazy and does not steal focus', (tester) async {
+    final queue = QueueService()..setQueue(List.generate(1239, (i) => movie('$i', 'Row $i')), startIndex: 1205);
+    addTearDown(queue.dispose);
+    await tester.pumpWidget(host(queue));
+    await tester.pumpAndSettle();
+    final controller = tester.widget<ListView>(find.byType(ListView)).controller!;
+    controller.jumpTo(0);
+    await tester.pumpAndSettle();
+    final jump = find.byKey(const ValueKey('queue-jump-current'));
+    final jumpFocus = Focus.of(tester.element(find.byIcon(Icons.my_location)));
+    jumpFocus.requestFocus();
+    await tester.tap(jump);
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('queue-item-1205')), findsOneWidget);
+    expect(find.byType(PlayerMediaRow).evaluate().length, lessThan(20));
+    expect(FocusManager.instance.primaryFocus, same(jumpFocus));
+    controller.jumpTo(0);
+    queue.jumpTo(1100);
+    await tester.pumpAndSettle();
+    expect(controller.offset, 0);
+  });
+
+  testWidgets('current jump rejects mutation before its post-frame callback', (tester) async {
+    final queue = QueueService()..setQueue(List.generate(100, (i) => movie('$i', 'Row $i')));
+    addTearDown(queue.dispose);
+    await tester.pumpWidget(host(queue));
+    await tester.pumpAndSettle();
+    final controller = tester.widget<ListView>(find.byType(ListView)).controller!;
+    queue.jumpTo(80);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('queue-jump-current')));
+    queue.jumpTo(2);
+    await tester.pumpAndSettle();
+    expect(controller.offset, 0);
+  });
+
+  testWidgets('old duplicate row callback rejects a changed occurrence epoch', (tester) async {
+    final a = movie('same', 'Same');
+    final queue = QueueService()..setQueue([a, a]);
+    addTearDown(queue.dispose);
+    var calls = 0;
+    await tester.pumpWidget(host(queue, select: (_) async { calls++; }));
+    await tester.pumpAndSettle();
+    final row = tester.widget<PlayerMediaRow>(find.byKey(const ValueKey('queue-item-1')));
+    queue.setQueue([a, a]);
+    row.onSelect!();
+    await tester.pumpAndSettle();
+    expect(calls, 0);
+  });
+
+  for (final width in [240.0, 320.0, 760.0]) {
+    testWidgets('read-only and narrow queue controls remain browsable width=$width', (tester) async {
+      tester.view.physicalSize = Size(width, 640);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      final queue = QueueService()..setQueue([movie('a', 'A'), movie('b', 'B')]);
+      addTearDown(queue.dispose);
+      var edits = 0;
+      await tester.pumpWidget(host(queue, canNavigate: () => false,
+        readOnlyReason: () => 'Group playback controls this queue. You can browse, but cannot change it.',
+        shuffle: () async { edits++; return true; }, repeat: () async { edits++; return true; }));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('Group playback controls'), findsOneWidget);
+      expect(tester.widget<IconButton>(find.byKey(const ValueKey('queue-shuffle'))).onPressed, isNull);
+      expect(tester.widget<IconButton>(find.byKey(const ValueKey('queue-repeat'))).onPressed, isNull);
+      expect(tester.widget<IconButton>(find.byKey(const ValueKey('queue-jump-current'))).onPressed, isNotNull);
+      expect(edits, 0);
+      expect(tester.takeException(), isNull);
+    });
+  }
+
+
+  testWidgets('queue exposes mode controls and explicit jump to current', (tester) async {
+    final queue = QueueService()..setQueue([movie('a', 'A'), movie('b', 'B')]);
+    addTearDown(queue.dispose);
+    await tester.pumpWidget(host(queue));
+    expect(find.byKey(const ValueKey('queue-shuffle')), findsOneWidget);
+    expect(find.byKey(const ValueKey('queue-repeat')), findsOneWidget);
+    expect(find.byKey(const ValueKey('queue-jump-current')), findsOneWidget);
+  });
+
+
   testWidgets('playlist name is live queue context without replacing occurrence counter', (tester) async {
     final queue = QueueService();
     addTearDown(queue.dispose);
