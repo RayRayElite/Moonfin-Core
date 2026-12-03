@@ -294,6 +294,25 @@ class PlaybackManager implements AudioOwnable {
     if (!_queueNavigationChanges.isClosed) _queueNavigationChanges.add(null);
   }
   bool suppressAutoNext = false;
+  ({int session, int intent, Object? occurrence, PlayerBackend? backend, DateTime at})?
+      _heldAutoNextCompletion;
+
+  /// Releases a preview hold. If this session already reached EOF during the
+  /// hold, return that evidence once to the normal completion owner.
+  void releaseAutoNextSuppression() {
+    suppressAutoNext = false;
+    final held = _heldAutoNextCompletion;
+    _heldAutoNextCompletion = null;
+    if (held == null || held.occurrence == null ||
+        held.session != _playbackSessionToken ||
+        held.intent != _viewerIntentGeneration ||
+        !identical(held.occurrence, queueService.currentOccurrenceIdentity) ||
+        !identical(held.backend, _backend)) {
+      return;
+    }
+    // A late startup pulse must not age into a valid completion while held.
+    _onTrackCompleted(true, completedAt: held.at);
+  }
   bool autoAdvanceEnabled = true;
   bool _isOfflinePlayback = false;
   bool _forceTranscodeForQueue = false;
@@ -673,6 +692,7 @@ class PlaybackManager implements AudioOwnable {
   /// in the tune, or the timer fires inside that gap.
   void _abandonLiveRecovery(String reason) {
     _viewerIntentGeneration++;
+    _heldAutoNextCompletion = null;
     _notifyQueueNavigationChanged();
     _endLiveStallWatch();
     if (_liveRecoveryRetry?.isActive ?? false) {
@@ -1718,8 +1738,11 @@ class PlaybackManager implements AudioOwnable {
     return Duration.zero;
   }
 
-  void _onTrackCompleted(bool completed) {
-    if (!completed) return;
+  void _onTrackCompleted(bool completed, {DateTime? completedAt}) {
+    if (!completed) {
+      _heldAutoNextCompletion = null;
+      return;
+    }
 
     // A live stream has no end, so the player reaching one means the source
     // starved. Every branch below is written for an item that finished and
@@ -1741,9 +1764,15 @@ class PlaybackManager implements AudioOwnable {
         _isAutoNexting ||
         _isManualNexting ||
         suppressAutoNext) {
+      if (suppressAutoNext && !_waitingForMedia && !_isAutoNexting && !_isManualNexting) {
+        _heldAutoNextCompletion = (session: _playbackSessionToken,
+          intent: _viewerIntentGeneration, occurrence: queueService.currentOccurrenceIdentity,
+          backend: _backend, at: completedAt ?? clock());
+      }
       _logCompletion('suppressed');
       return;
     }
+    _heldAutoNextCompletion = null;
     if (!autoAdvanceEnabled && !_isPreroll(queueService.currentItem)) {
       _logCompletion('stop');
       _isAutoNexting = true;
@@ -1755,7 +1784,7 @@ class PlaybackManager implements AudioOwnable {
       return;
     }
     if (_playbackStartTime != null &&
-        clock().difference(_playbackStartTime!).inSeconds < 5) {
+        (completedAt ?? clock()).difference(_playbackStartTime!).inSeconds < 5) {
       _logCompletion('too-soon');
       return;
     }
@@ -4756,6 +4785,7 @@ class PlaybackManager implements AudioOwnable {
 
   Future<void> seekTo(Duration position) async {
     if (await _maybeIntercept(TransportAction.seek, position: position)) return;
+    _heldAutoNextCompletion = null;
     _lastKnownPosition = position;
     // While one is being served the stream is being replaced, so a new seek
     // only moves its target.
@@ -6439,6 +6469,7 @@ class PlaybackManager implements AudioOwnable {
   }
 
   void dispose() {
+    _heldAutoNextCompletion = null;
     _legacyQueueSelectionOwner = null;
     _notifyQueueNavigationChanged();
     _liveRecoveryRetry?.cancel();

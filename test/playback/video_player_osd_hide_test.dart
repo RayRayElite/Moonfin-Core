@@ -219,6 +219,51 @@ class _GatedQueueBackend extends PlayerBackend {
   void dispose() {}
 }
 
+class _CompletionBackend extends _GatedQueueBackend {
+  final completed = StreamController<bool>.broadcast(sync: true);
+  int opens = 0;
+  bool playing = false;
+  Duration at = Duration.zero;
+  @override
+  Stream<bool> get completedStream => completed.stream;
+  @override
+  bool get isPlaying => playing;
+  @override
+  Duration get position => at;
+  @override
+  Duration get duration => const Duration(seconds: 10);
+  @override
+  Map<String, dynamic> getDeviceProfile({bool useProgressiveTranscode = false}) => {};
+  @override
+  Future<void> play(dynamic item, {Duration startPosition = Duration.zero}) async {
+    opens++;
+    at = startPosition;
+    playing = true;
+  }
+  @override
+  Future<void> stop() async { playing = false; }
+  @override
+  Future<void> resume() async { playing = true; }
+  @override
+  Future<void> pause() async { playing = false; }
+  @override
+  Future<void> seekTo(Duration position) async { at = position; }
+  @override
+  void dispose() { completed.close(); }
+}
+
+class _CompletionResolver extends MediaStreamResolver {
+  @override
+  Future<StreamResolutionResult> resolve(dynamic item, {
+    Map<String, dynamic>? deviceProfile, int? maxStreamingBitrate,
+    int? audioStreamIndex, int? subtitleStreamIndex, int? startTimeTicks,
+    String? mediaSourceId, bool pinMediaSource = false,
+    bool enableDirectPlay = true, bool enableDirectStream = true,
+    bool enableTranscoding = true,
+  }) async => StreamResolutionResult(streamUrl: 'https://example.test/episode',
+    mediaSourceId: 'source', playSessionId: 'session', playMethod: StreamPlayMethod.directStream);
+}
+
 class _Manager extends PlaybackManager {
   int? testSubtitleIndex;
   final subtitleSelections = <int>[];
@@ -1362,6 +1407,59 @@ void main() {
     expect(manager.queueService.currentIndex, 1);
     await tester.pumpWidget(const SizedBox());
   });
+
+  for (final completeBeforeMode in [true, false]) {
+    for (final modeSteps in [1, 2, 3]) {
+      testWidgets('countdown mode release handles EOF exactly once before=$completeBeforeMode steps=$modeSteps', (tester) async {
+        final actual = PlaybackManager();
+        final backend = _CompletionBackend();
+        actual.setBackend(backend);
+        actual.setResolver(_CompletionResolver());
+        addTearDown(actual.dispose);
+        await GetIt.instance.unregister<PlaybackManager>();
+        GetIt.instance.registerSingleton<PlaybackManager>(actual);
+        var now = DateTime.utc(2026, 12, 3);
+        actual.clock = () => now;
+        final prefs = GetIt.instance<UserPreferences>();
+        await prefs.set(UserPreferences.nextUpBehavior, NextUpBehavior.extended);
+        await prefs.set(UserPreferences.nextUpTimeout, 2000);
+        await prefs.set(UserPreferences.autoplayNextEpisode, true);
+        const a = AggregatedItem(id: 'ep1', serverId: 'server', rawData: {'Id': 'ep1', 'Type': 'Episode', 'SeriesId': 'series'});
+        const b = AggregatedItem(id: 'ep2', serverId: 'server', rawData: {'Id': 'ep2', 'Type': 'Episode', 'SeriesId': 'series'});
+        actual.queueService.setQueue([a, b]);
+        await actual.startQueuedPlayback();
+        actual.toggleRepeat();
+        await mountPlayer(tester);
+        now = now.add(const Duration(seconds: 10));
+        actual.state.setDuration(const Duration(seconds: 10));
+        actual.state.setPosition(const Duration(milliseconds: 9500));
+        await tester.pump();
+        await tester.pump();
+        final old = tester.widget<NextUpOverlay>(find.byType(NextUpOverlay));
+        expect(actual.suppressAutoNext, isTrue);
+        void finish() {
+          backend..at = const Duration(seconds: 10)..playing = false;
+          actual.state.setPosition(const Duration(seconds: 10));
+          backend.completed.add(true);
+        }
+        if (completeBeforeMode) finish();
+        for (var i = 0; i < modeSteps; i++) { actual.toggleRepeat(); }
+        await tester.pump();
+        await tester.pump();
+        if (!completeBeforeMode) finish();
+        old.onTimeout!();
+        for (var i = 0; i < 8; i++) { await tester.pump(); }
+        await tester.pump(const Duration(seconds: 3));
+        final opens = backend.opens;
+        final playing = backend.playing;
+        final index = actual.queueService.currentIndex;
+        await tester.pumpWidget(const SizedBox());
+        expect(opens, 2);
+        expect(playing, isTrue);
+        expect(index, modeSteps == 1 ? 0 : 1);
+      });
+    }
+  }
 
   group('TV Next Up during outro', () {
     setUp(() {

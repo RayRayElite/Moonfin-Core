@@ -199,6 +199,11 @@ class _TestBackend extends Fake implements PlayerBackend {
   }
 }
 
+class _SeekableTestBackend extends _TestBackend {
+  @override
+  Future<void> seekTo(Duration position) async { currentPosition = position; }
+}
+
 class _TestResolver extends MediaStreamResolver {
   int calls = 0;
   Completer<void>? resolveGate;
@@ -594,6 +599,57 @@ void main() {
     expect(manager.queueService.currentItem, same(c));
     expect(service.stoppedItemIds, ['b']);
     expect(service.stoppedResolutions.single.playSessionId, 'session-1');
+  });
+
+  for (final invalidation in ['cursor', 'replacement', 'seek', 'background-stop', 'reset', 'backend']) {
+    test('held completion cannot act after $invalidation', () async {
+      final backend = _SeekableTestBackend();
+      final manager = _manager(backend, _TestResolver(), _TestService());
+      addTearDown(manager.dispose);
+      var now = DateTime.utc(2026, 12, 3);
+      manager.clock = () => now;
+      final a = {'Id': 'a', 'Type': 'Episode'};
+      await manager.playItems([a, a]);
+      now = now.add(const Duration(seconds: 10));
+      backend.currentPosition = const Duration(minutes: 30);
+      manager.state.setPosition(const Duration(minutes: 30));
+      manager.suppressAutoNext = true;
+      backend.emitCompleted();
+      switch (invalidation) {
+        case 'cursor': manager.queueService.jumpTo(1);
+        case 'replacement': manager.queueService.setQueue([a, a]);
+        case 'seek': await manager.seekTo(Duration.zero);
+        case 'background-stop': await manager.stopForBackground(a);
+        case 'reset': backend._completed.add(false);
+        case 'backend': manager.setBackend(_TestBackend());
+      }
+      var trackCallbacks = 0;
+      manager.onSubtitleTrackChanged = (_, _) { trackCallbacks++; };
+      final opens = backend.playedUrls.length;
+      manager.releaseAutoNextSuppression();
+      manager.releaseAutoNextSuppression();
+      await Future<void>.delayed(Duration.zero);
+      expect(trackCallbacks, 0);
+      expect(backend.playedUrls, hasLength(opens));
+    });
+  }
+
+  test('held completion keeps the original too-soon classification when released later', () async {
+    final backend = _TestBackend();
+    final manager = _manager(backend, _TestResolver(), _TestService());
+    addTearDown(manager.dispose);
+    var now = DateTime.utc(2026, 12, 3);
+    manager.clock = () => now;
+    await manager.playItems([{'Id': 'a'}, {'Id': 'b'}]);
+    now = now.add(const Duration(seconds: 1));
+    manager.state.setPosition(const Duration(minutes: 30));
+    backend.currentPosition = const Duration(minutes: 30);
+    manager.suppressAutoNext = true;
+    backend.emitCompleted();
+    now = now.add(const Duration(seconds: 10));
+    manager.releaseAutoNextSuppression();
+    await Future<void>.delayed(Duration.zero);
+    expect(backend.playedUrls, hasLength(1));
   });
 
   test('Repeat One completion owns exactly one restart despite repeated completion pulses', () async {

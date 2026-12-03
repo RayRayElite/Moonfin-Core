@@ -1088,7 +1088,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
       if (!_queueButtonEligible) _closeQueuePanel();
       _loadSegmentsForCurrentItem();
       unawaited(_loadNextAirDate());
-      _manager.suppressAutoNext = false;
+      _manager.releaseAutoNextSuppression();
       _consecutiveEpisodes++;
       unawaited(_pushMedia3UiMetadata());
       _syncMedia3VolumeBoostLevel();
