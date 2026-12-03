@@ -378,6 +378,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
   late ZoomMode _zoomMode;
   bool _subtitleActive = false;
   int? _subtitleIndexBeforeQuickOff;
+  Object? _subtitleQuickOffOccurrence;
   bool _subtitleReapplyRetryScheduled = false;
   bool _isStopping = false;
   bool _readyToPop = false;
@@ -1100,7 +1101,10 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
         _skipSegment = null;
         // Stream indexes belong to the file they came from, so the next item
         // must not have a track from the last one put back on it.
-        _subtitleIndexBeforeQuickOff = null;
+        if (!identical(_subtitleQuickOffOccurrence, _queue.currentOccurrenceIdentity)) {
+          _subtitleIndexBeforeQuickOff = null;
+          _subtitleQuickOffOccurrence = null;
+        }
         _rewindSubtitles.reset();
         if (isPreroll) {
           _controlsVisible = false;
@@ -7861,13 +7865,15 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
     final activeIndex = _manager.subtitleStreamIndex ?? -1;
     if (activeIndex >= 0) {
       _subtitleIndexBeforeQuickOff = activeIndex;
+      _subtitleQuickOffOccurrence = _queue.currentOccurrenceIdentity;
       await _runSinglePlayerMutation(
         'subtitles_off',
         _manager.disableSubtitles,
       );
     } else {
       final remembered = _subtitleIndexBeforeQuickOff;
-      if (remembered == null || remembered < 0) {
+      if (remembered == null || remembered < 0 ||
+          !identical(_subtitleQuickOffOccurrence, _queue.currentOccurrenceIdentity)) {
         _showTrackSelector(audio: false);
         return;
       }

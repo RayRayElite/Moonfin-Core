@@ -220,6 +220,18 @@ class _GatedQueueBackend extends PlayerBackend {
 }
 
 class _Manager extends PlaybackManager {
+  int? testSubtitleIndex;
+  final subtitleSelections = <int>[];
+  @override
+  int? get subtitleStreamIndex => testSubtitleIndex;
+  @override
+  Future<void> disableSubtitles() async { testSubtitleIndex = -1; }
+  @override
+  Future<void> changeSubtitleTrack(int index, {bool userInitiated = true, bool refreshStreams = false}) async {
+    subtitleSelections.add(index);
+    testSubtitleIndex = index;
+  }
+
   final selectedQueueIndices = <int>[];
   @override
   Future<bool> tryPlayFromQueue(int index) async {
@@ -509,6 +521,47 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byType(VideoQueuePanel), findsNothing);
     expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  for (final mode in ['shuffle', 'repeat']) {
+    testWidgets('quick subtitle restore survives queue $mode controls', (tester) async {
+      const a = AggregatedItem(id: 'a', serverId: 'server', rawData: {'Id': 'a', 'Type': 'Movie'});
+      const b = AggregatedItem(id: 'b', serverId: 'server', rawData: {'Id': 'b', 'Type': 'Movie'});
+      manager.queueService.setQueue([a, b, a], startIndex: 2, source: const QueueSource.playlist());
+      manager.testSubtitleIndex = 2;
+      await mountPlayer(tester);
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyC);
+      await tester.pumpAndSettle();
+      expect(manager.testSubtitleIndex, -1);
+      await tester.tap(find.byIcon(Icons.playlist_play_rounded));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(ValueKey('queue-$mode')));
+      await tester.pumpAndSettle();
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pumpAndSettle();
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyC);
+      await tester.pumpAndSettle();
+      expect(manager.subtitleSelections, [2]);
+      expect(manager.testSubtitleIndex, 2);
+      await tester.pumpWidget(const SizedBox());
+    });
+  }
+
+  testWidgets('quick subtitle restore never follows another duplicate occurrence', (tester) async {
+    const a = AggregatedItem(id: 'a', serverId: 'server', rawData: {'Id': 'a', 'Type': 'Movie'});
+    manager.queueService.setQueue([a, a], source: const QueueSource.playlist());
+    manager.testSubtitleIndex = 2;
+    await mountPlayer(tester);
+    await tester.sendKeyEvent(LogicalKeyboardKey.keyC);
+    await tester.pumpAndSettle();
+    expect(manager.testSubtitleIndex, -1);
+    manager.queueService.jumpTo(1);
+    await tester.pumpAndSettle();
+    await tester.sendKeyEvent(LogicalKeyboardKey.keyC);
+    await tester.pumpAndSettle();
+    expect(manager.subtitleSelections, isEmpty);
+    expect(manager.testSubtitleIndex, -1);
     await tester.pumpWidget(const SizedBox());
   });
 

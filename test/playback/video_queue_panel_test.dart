@@ -62,6 +62,29 @@ Widget host(
 );
 
 void main() {
+  for (final scale in [1.0, 2.0]) {
+    testWidgets('constrained header stays scrollable with a usable queue scale=$scale', (tester) async {
+      tester.view.physicalSize = const Size(240, 200);
+      tester.view.devicePixelRatio = 1;
+      tester.platformDispatcher.textScaleFactorTestValue = scale;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+      final queue = QueueService()..setQueue([movie('a', 'A'), movie('b', 'B')],
+        source: const PlaylistQueueOrigin(playlistId: 'p', serverId: 's', userId: 'u', name: 'A playlist heading'));
+      addTearDown(queue.dispose);
+      await tester.pumpWidget(host(queue, canNavigate: () => false,
+        readOnlyReason: () => 'Group playback controls this queue. You can browse, but cannot change it.'));
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+      expect(tester.getSize(find.byType(ListView)).height, greaterThanOrEqualTo(96));
+      await tester.ensureVisible(find.byKey(const ValueKey('queue-jump-current')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('queue-jump-current')).hitTestable(), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
+  }
+
   testWidgets('transient busy modes do not claim a permanent read-only reason', (tester) async {
     final queue = QueueService()..setQueue([movie('a', 'A')]);
     addTearDown(queue.dispose);

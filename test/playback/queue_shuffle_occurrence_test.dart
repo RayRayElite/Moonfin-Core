@@ -2,6 +2,49 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:playback_core/playback_core.dart';
 
 void main() {
+  test('live occurrence identity follows selection rather than payload or shuffled index', () {
+    final a = {'Id': 'a'};
+    final queue = QueueService()..setQueue([a, {'Id': 'b'}, a], startIndex: 2);
+    addTearDown(queue.dispose);
+    final selected = queue.currentOccurrenceIdentity;
+    expect(selected, isNotNull);
+    queue.toggleShuffle();
+    expect(queue.currentOccurrenceIdentity, same(selected));
+    queue.toggleRepeat();
+    queue.addItems([{'Id': 'c'}]);
+    expect(queue.currentOccurrenceIdentity, same(selected));
+    queue.toggleShuffle();
+    expect(queue.currentIndex, 2);
+    expect(queue.currentOccurrenceIdentity, same(selected));
+    queue.jumpTo(0);
+    expect(queue.currentItem, same(a));
+    expect(queue.currentOccurrenceIdentity, isNot(same(selected)));
+    final first = queue.currentOccurrenceIdentity;
+    queue.setQueue([a]);
+    expect(queue.currentOccurrenceIdentity, isNot(same(first)));
+    queue.clear();
+    expect(queue.currentOccurrenceIdentity, isNull);
+  });
+
+  for (final appendOne in [false, true]) {
+    test('shuffle rejects an append-only queue without a selected occurrence single=$appendOne', () {
+      final queue = QueueService();
+      addTearDown(queue.dispose);
+      if (appendOne) {
+        queue.addToQueue('a');
+        queue.addToQueue('b');
+      } else {
+        queue.addItems(['a', 'b']);
+      }
+      expect(queue.currentIndex, -1);
+      expect(queue.toggleShuffle, returnsNormally);
+      expect(queue.items, ['a', 'b']);
+      expect(queue.currentItem, isNull);
+      expect(queue.currentIndex, -1);
+      expect(queue.isShuffled, isFalse);
+    });
+  }
+
   test('existing mutations preserve duplicate occurrence and original order', () {
     final a = {'Id': 'a'};
     final b = {'Id': 'b'};

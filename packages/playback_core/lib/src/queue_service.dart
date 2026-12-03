@@ -85,6 +85,10 @@ class QueueService {
 
   dynamic get currentItem => _currentOccurrence?.item;
 
+  /// Opaque, in-memory identity of the selected occurrence, not its payload or
+  /// index. Stable through mode changes; never serialize this token.
+  Object? get currentOccurrenceIdentity => _currentOccurrence;
+
   int get currentIndex => _currentIndex;
   int get length => _items.length;
   RepeatMode get repeatMode => _repeatMode;
@@ -238,11 +242,12 @@ class QueueService {
   void _shuffle() {
     if (_items.length <= 1) return;
     final current = _currentOccurrence;
+    if (current == null) return;
     final rest = List<_QueueOccurrence>.from(_items)..removeAt(_currentIndex);
     rest.shuffle(Random());
     _items
       ..clear()
-      ..add(current!)
+      ..add(current)
       ..addAll(rest);
     _currentIndex = 0;
     _shuffled = true;

@@ -256,12 +256,8 @@ class _VideoQueuePanelState extends State<VideoQueuePanel> {
         final name = widget.queue.origin?.name?.trim();
         final hasName = name != null && name.isNotEmpty;
         return LayoutBuilder(
-          builder: (context, constraints) => Align(
-            alignment: Alignment.topCenter,
-            heightFactor: 1,
-            child: SizedBox(
-              width: double.infinity,
-              height: math.min(
+          builder: (context, constraints) {
+            final panelHeight = math.min(
                 constraints.maxHeight,
                 (constraints.maxWidth >= 480 ? 64 : (constraints.maxWidth < 272 ? 184 : 120)) +
                     (widget.readOnlyReason?.call() != null ? 64 : 0) +
@@ -269,13 +265,25 @@ class _VideoQueuePanelState extends State<VideoQueuePanel> {
                     math.max(1, items.length) * _rowExtent +
                     (_failed ? 24 : 0) +
                     (_busy ? 2 : 0),
-              ),
+              );
+            return Align(
+            alignment: Alignment.topCenter,
+            heightFactor: 1,
+            child: SizedBox(
+              width: double.infinity,
+              height: panelHeight,
               child: Material(
                 type: MaterialType.transparency,
                 textStyle: DefaultTextStyle.of(context).style
                     .copyWith(color: Colors.white),
                 child: Column(
                   children: [
+                    ConstrainedBox(
+                      constraints: BoxConstraints(maxHeight: math.max(0.0,
+                        panelHeight - math.min(_rowExtent, panelHeight / 2))),
+                      child: SingleChildScrollView(
+                        primary: false,
+                        child: Column(children: [
                     if (hasName)
                       Padding(
                         padding: const EdgeInsets.fromLTRB(20, 4, 20, 8),
@@ -307,6 +315,9 @@ class _VideoQueuePanelState extends State<VideoQueuePanel> {
                           style: const TextStyle(color: Colors.white70))),
                       ),
                     _toolbar(l10n, items, constraints.maxWidth >= 480),
+                        ]),
+                      ),
+                    ),
                     Expanded(
                       child: items.isEmpty
                           ? Center(child: Text(l10n.queueIsEmpty))
@@ -366,7 +377,8 @@ class _VideoQueuePanelState extends State<VideoQueuePanel> {
                 ),
               ),
             ),
-          ),
+          );
+          },
         );
       },
     ),
