@@ -18244,6 +18244,13 @@ class _AlbumMeta extends StatelessWidget {
   }
 }
 
+/// Exercises the real Classic Play/Shuffle controls without a full detail page.
+@visibleForTesting
+Widget classicAlbumActionsForTesting({
+  required AggregatedItem item,
+  required List<AggregatedItem> tracks,
+}) => _AlbumActions(item: item, tracks: tracks, showAddToPlaylist: false);
+
 class _AlbumActions extends StatelessWidget {
   final AggregatedItem item;
   final List<AggregatedItem> tracks;
@@ -18284,7 +18291,7 @@ class _AlbumActions extends StatelessWidget {
           startPlayback: (launchSession) async {
             await runPlaybackStart(
               launchSession,
-              () => manager.playItems(queue),
+              () => manager.playItems(queue, source: queueSourceFor(item)),
             );
             return true;
           },
