@@ -1087,6 +1087,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
         // seek base, segments, subtitles or played-episode counter.
         if (!_queueButtonEligible) _closeQueuePanel();
         unawaited(_loadNextAirDate());
+        unawaited(_pushMedia3UiMetadata());
         _manager.releaseAutoNextSuppression();
         setState(() {
           _showNextUp = false;

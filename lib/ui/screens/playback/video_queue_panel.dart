@@ -60,8 +60,12 @@ class _VideoQueuePanelState extends State<VideoQueuePanel> {
   final _menus = <Object, GlobalKey<PopupMenuButtonState<_QueueEditAction>>>{};
   Object? _initialOccurrence;
   bool _editing = false;
+  bool _initialFocusClaimed = false;
   bool get _canEdit => _canChangeModes && (widget.canEdit?.call() ?? true) &&
       widget.onMove != null && widget.onRemove != null;
+  // Edit mode ends when the session stops being editable; an in-flight edit
+  // (_busy) must not swap the list out from under itself.
+  bool get _isEditing => _editing && (_canEdit || _busy);
   late final int _initialIndex;
   late final ScrollController _scroll;
   StreamSubscription<void>? _queueChanges;
@@ -86,6 +90,7 @@ class _VideoQueuePanelState extends State<VideoQueuePanel> {
         }
       });
     });
+    WidgetsBinding.instance.addPostFrameCallback((_) => _initialFocusClaimed = true);
     _scroll = ScrollController(
       initialScrollOffset: _initialIndex < 0 ? 0 : _initialIndex * _rowExtent,
     );
@@ -196,10 +201,10 @@ class _VideoQueuePanelState extends State<VideoQueuePanel> {
     );
     final controls = <Widget>[
       IconButton(
-        key: const ValueKey('queue-edit'), style: style(_editing),
-        tooltip: _editing ? l10n.done : l10n.edit,
-        icon: Icon(_editing ? Icons.done : Icons.edit), isSelected: _editing,
-        onPressed: _editing || _canEdit ? () => setState(() => _editing = !_editing) : null,
+        key: const ValueKey('queue-edit'), style: style(_isEditing),
+        tooltip: _isEditing ? l10n.done : l10n.edit,
+        icon: Icon(_isEditing ? Icons.done : Icons.edit), isSelected: _isEditing,
+        onPressed: _isEditing || _canEdit ? () => setState(() => _editing = !_isEditing) : null,
       ),
       IconButton(
         key: const ValueKey('queue-shuffle'), style: style(widget.queue.isShuffled),
@@ -290,14 +295,14 @@ class _VideoQueuePanelState extends State<VideoQueuePanel> {
         title: item.name.isNotEmpty ? item.name : l10n.syncPlayQueueItemFallback(index + 1),
         contextLabel: _metadata(l10n, item), isPlaying: index == widget.queue.currentIndex,
         showPlayingIndicator: true, showMarkers: false, showOverview: widget.showOverview,
-        thumbnailWidth: (width * .25).clamp(_editing ? 64.0 : 80.0, _editing ? 120.0 : 160.0),
+        thumbnailWidth: (width * .25).clamp(_isEditing ? 64.0 : 80.0, _isEditing ? 120.0 : 160.0),
         focusNode: _rowFocus.putIfAbsent(entry.identity, () => FocusNode(debugLabel: 'Queue occurrence $index')),
-        autofocus: identical(entry.identity, _initialOccurrence),
-        onSelect: _editing ? (_canEdit ? () => menu.currentState?.showButtonMenu() : null)
+        autofocus: !_initialFocusClaimed && identical(entry.identity, _initialOccurrence),
+        onSelect: _isEditing ? (_canEdit ? () => menu.currentState?.showButtonMenu() : null)
             : (!_canNavigate ? null : () => _select(index, raw, epoch)),
       );
       return Row(key: ObjectKey(entry.identity), children: [Expanded(child: card),
-        if (_editing) SizedBox(width: 40, child: Column(mainAxisSize: MainAxisSize.min, children: [
+        if (_isEditing) SizedBox(width: 40, child: Column(mainAxisSize: MainAxisSize.min, children: [
           ReorderableDragStartListener(index: index, enabled: _canEdit,
             child: Tooltip(message: l10n.queueDragToMove,
               child: SizedBox(height: 40, child: Icon(Icons.drag_handle, color: _canEdit ? Colors.white70 : Colors.white38)))),
@@ -325,10 +330,13 @@ class _VideoQueuePanelState extends State<VideoQueuePanel> {
         ])),
       ]);
     }
-    final list = _editing ? ReorderableListView.builder(
+    final list = _isEditing ? ReorderableListView.builder(
       scrollController: _scroll, itemExtent: _rowExtent, buildDefaultDragHandles: false,
       padding: const EdgeInsets.symmetric(horizontal: 20), itemCount: entries.length,
-      onReorder: (from, to) {
+      onReorderItem: (from, target) {
+        // onReorderItem reports the post-removal index; convert to the
+        // before-anchor position that moveOccurrence expects.
+        final to = target > from ? target + 1 : target;
         if (from < 0 || from >= entries.length || to < 0 || to > entries.length) return;
         final anchor = to == entries.length ? null : entries[to].identity;
         unawaited(_edit(() => widget.onMove!(entries[from].identity, anchor, revision), entries[from].identity, revision));
@@ -438,7 +446,7 @@ class _VideoQueuePanelState extends State<VideoQueuePanel> {
                         child: Semantics(liveRegion: true, child: Text(reason,
                           style: const TextStyle(color: Colors.white70))),
                       ),
-                    if (_editing) Padding(
+                    if (_isEditing) Padding(
                       padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 4),
                       child: Text(widget.queue.isShuffled ? l10n.queueEditShuffleHint : l10n.queueEditSessionOnly,
                         style: const TextStyle(color: Colors.white70)),

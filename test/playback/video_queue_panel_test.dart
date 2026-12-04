@@ -69,6 +69,46 @@ Widget host(
 );
 
 void main() {
+  testWidgets('edit mode exits when the queue becomes non-editable', (tester) async {
+    final queue = QueueService()..setQueue([movie('a', 'A'), movie('b', 'B')]);
+    addTearDown(queue.dispose);
+    var editable = true;
+    await tester.pumpWidget(host(queue, canEdit: () => editable,
+      move: (id, anchor, revision) => queue.moveOccurrence(id, before: anchor, expectedRevision: revision),
+      remove: (id, revision) => queue.removeOccurrence(id, expectedRevision: revision)));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('queue-edit')));
+    await tester.pump();
+    await tester.pumpAndSettle();
+    expect(find.byType(ReorderableListView), findsOneWidget);
+    editable = false;
+    queue.addItems([movie('c', 'C')]);
+    await tester.pumpAndSettle();
+    expect(find.byType(ReorderableListView), findsNothing);
+    expect(find.textContaining('not your saved playlist'), findsNothing);
+  });
+
+  testWidgets('drag reorder maps post-removal indexes to the exact occurrence', (tester) async {
+    final queue = QueueService()..setQueue([movie('a', 'A'), movie('b', 'B'), movie('c', 'C')]);
+    addTearDown(queue.dispose);
+    await tester.pumpWidget(host(queue, canEdit: () => true,
+      move: (id, anchor, revision) => queue.moveOccurrence(id, before: anchor, expectedRevision: revision),
+      remove: (id, revision) => queue.removeOccurrence(id, expectedRevision: revision)));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('queue-edit')));
+    await tester.pumpAndSettle();
+    List<String> ids() => [for (final o in queue.occurrences) (o.item as AggregatedItem).id];
+    tester.widget<ReorderableListView>(find.byType(ReorderableListView)).onReorderItem!(0, 1);
+    await tester.pumpAndSettle();
+    expect(ids(), ['b', 'a', 'c']);
+    tester.widget<ReorderableListView>(find.byType(ReorderableListView)).onReorderItem!(0, 2);
+    await tester.pumpAndSettle();
+    expect(ids(), ['a', 'c', 'b']);
+    tester.widget<ReorderableListView>(find.byType(ReorderableListView)).onReorderItem!(2, 0);
+    await tester.pumpAndSettle();
+    expect(ids(), ['b', 'a', 'c']);
+  });
+
   testWidgets('explicit editor moves duplicate occurrences and forbids current removal', (tester) async {
     final a = movie('a', 'A');
     final queue = QueueService()..setQueue([a, movie('b', 'B'), a]);
