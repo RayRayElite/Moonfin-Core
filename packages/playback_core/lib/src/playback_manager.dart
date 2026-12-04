@@ -279,7 +279,13 @@ class PlaybackManager implements AudioOwnable {
     _notifyQueueNavigationChanged();
   }
   bool get _isManualNexting => _manualNavigationOwner != null;
-  Object? _legacyQueueSelectionOwner;
+  Object? _legacyQueueSelectionOwnerValue;
+  Object? get _legacyQueueSelectionOwner => _legacyQueueSelectionOwnerValue;
+  set _legacyQueueSelectionOwner(Object? value) {
+    if (identical(value, _legacyQueueSelectionOwnerValue)) return;
+    _legacyQueueSelectionOwnerValue = value;
+    _notifyQueueNavigationChanged();
+  }
   Completer<void>? _queueNavigationChanged;
   final _queueNavigationChanges = StreamController<void>.broadcast();
 
@@ -3106,6 +3112,8 @@ class PlaybackManager implements AudioOwnable {
   }
 
   void _preFetchNextSeasonIfNeeded() async {
+    final snapshotRevision = queueService.revision;
+    final snapshotOccurrence = queueService.currentOccurrenceIdentity;
     final provider = _nextSeasonItemsProvider;
     if (provider == null) return;
     if (_isOfflinePlayback) return;
@@ -3126,7 +3134,9 @@ class PlaybackManager implements AudioOwnable {
         currentIndex,
       );
       if (nextSeasonItems.isNotEmpty) {
-        if (queueService.currentItem == currentItem &&
+        if (queueService.revision == snapshotRevision &&
+            identical(queueService.currentOccurrenceIdentity, snapshotOccurrence) &&
+            queueService.currentItem == currentItem &&
             queueService.currentIndex == currentIndex &&
             queueService.items.length == queueSnapshot.length) {
           queueService.addItems(nextSeasonItems);
@@ -5075,6 +5085,16 @@ class PlaybackManager implements AudioOwnable {
   /// existing contracts. Never reorder a queue while a startup owns its cursor.
   bool get canChangeQueueModes => canNavigateQueue && queueService.length > 0 &&
       !bringupState.phase.isInProgress && _stopInFlight == null;
+
+  /// Atomic, structural video edits. Legacy index/audio APIs are unchanged.
+  bool get canEditQueue => canChangeQueueModes && _legacyQueueSelectionOwner == null &&
+      queueService.currentOccurrenceIdentity != null;
+
+  bool tryMoveQueueOccurrence(Object identity, {Object? before, required int expectedRevision}) =>
+      canEditQueue && queueService.moveOccurrence(identity, before: before, expectedRevision: expectedRevision);
+
+  bool tryRemoveQueueOccurrence(Object identity, {required int expectedRevision}) =>
+      canEditQueue && queueService.removeOccurrence(identity, expectedRevision: expectedRevision);
 
   bool tryToggleQueueShuffle() {
     if (!canChangeQueueModes || queueService.length < 2) return false;

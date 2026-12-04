@@ -85,9 +85,43 @@ class QueueService {
 
   dynamic get currentItem => _currentOccurrence?.item;
 
+  /// Immutable live row snapshot. Opaque identities are never serialized.
+  List<({Object identity, dynamic item})> get occurrences => List.unmodifiable(
+    _items.map((entry) => (identity: entry as Object, item: entry.item)),
+  );
+
+  /// B edits use an exact snapshot and an occurrence anchor, never clamped
+  /// indices. Legacy [reorder] intentionally retains its existing contract.
+  bool moveOccurrence(Object identity, {Object? before, required int expectedRevision}) {
+    if (expectedRevision != _revision) return false;
+    final from = _items.indexWhere((entry) => identical(entry, identity));
+    final anchor = before == null ? _items.length
+        : _items.indexWhere((entry) => identical(entry, before));
+    if (from < 0 || anchor < 0 || from == anchor) return false;
+    final to = anchor > from ? anchor - 1 : anchor;
+    if (from == to) return false;
+    final current = _currentOccurrence;
+    final moved = _items.removeAt(from);
+    _items.insert(to, moved);
+    if (current != null) _currentIndex = _items.indexOf(current);
+    if (!_shuffled) {
+      _originalOrder..clear()..addAll(_items);
+    }
+    _structureChanged();
+    return true;
+  }
+
   /// Opaque, in-memory identity of the selected occurrence, not its payload or
   /// index. Stable through mode changes; never serialize this token.
   Object? get currentOccurrenceIdentity => _currentOccurrence;
+
+  bool removeOccurrence(Object identity, {required int expectedRevision}) {
+    if (expectedRevision != _revision || identical(identity, _currentOccurrence)) return false;
+    final index = _items.indexWhere((entry) => identical(entry, identity));
+    if (index < 0) return false;
+    removeAt(index);
+    return true;
+  }
 
   int get currentIndex => _currentIndex;
   int get length => _items.length;

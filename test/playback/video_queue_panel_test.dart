@@ -28,6 +28,9 @@ Widget host(
   Future<void> Function()? previous,
   bool Function()? canNavigate,
   bool Function()? canChangeModes,
+  bool Function()? canEdit,
+  bool Function(Object, Object?, int)? move,
+  bool Function(Object, int)? remove,
   Future<bool> Function()? shuffle,
   Future<bool> Function()? repeat,
   String? Function()? readOnlyReason,
@@ -49,6 +52,9 @@ Widget host(
         showOverview: showOverview,
         canNavigate: canNavigate,
         canChangeModes: canChangeModes,
+        canEdit: canEdit,
+        onMove: move,
+        onRemove: remove,
         onShuffle: shuffle,
         onRepeat: repeat,
         readOnlyReason: readOnlyReason,
@@ -63,11 +69,52 @@ Widget host(
 );
 
 void main() {
+  testWidgets('explicit editor moves duplicate occurrences and forbids current removal', (tester) async {
+    final a = movie('a', 'A');
+    final queue = QueueService()..setQueue([a, movie('b', 'B'), a]);
+    addTearDown(queue.dispose);
+    final current = queue.currentOccurrenceIdentity!;
+    final other = queue.occurrences[2].identity;
+    await tester.pumpWidget(host(queue, canEdit: () => true,
+      move: (id, anchor, revision) => queue.moveOccurrence(id, before: anchor, expectedRevision: revision),
+      remove: (id, revision) => queue.removeOccurrence(id, expectedRevision: revision)));
+    await tester.tap(find.byKey(const ValueKey('queue-edit')));
+    await tester.pumpAndSettle();
+    expect(find.byType(ReorderableListView), findsOneWidget);
+    expect(find.textContaining('not your saved playlist'), findsOneWidget);
+    await tester.ensureVisible(find.byKey(ValueKey<Object>(other)));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(ValueKey<Object>(other)));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Move Up'));
+    await tester.pumpAndSettle();
+    expect(queue.occurrences[1].identity, same(other));
+    expect(queue.currentOccurrenceIdentity, same(current));
+    await tester.tap(find.byKey(const ValueKey('queue-jump-current')));
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.byKey(ValueKey<Object>(current)));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(ValueKey<Object>(current)));
+    await tester.pumpAndSettle();
+    expect(tester.widget<PopupMenuItem<dynamic>>(find.ancestor(of: find.text('The playing item cannot be removed'), matching: find.byWidgetPredicate((w) => w is PopupMenuItem))).enabled, isFalse);
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.byKey(ValueKey<Object>(other)));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(ValueKey<Object>(other)));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Remove'));
+    await tester.pumpAndSettle();
+    expect(queue.items.where((e) => identical(e, a)), hasLength(1));
+    expect(queue.currentOccurrenceIdentity, same(current));
+  });
+
+
   testWidgets('long queue has a draggable mouse scrollbar without losing lazy or touch navigation', (tester) async {
     final items = List.generate(1239, (i) => movie('$i', 'Entry $i'));
     final queue = QueueService()..setQueue(items);
     addTearDown(queue.dispose);
-    final current = queue.currentOccurrenceIdentity;
+    final current = queue.currentOccurrenceIdentity!;
     await tester.pumpWidget(host(queue));
     await tester.pumpAndSettle();
     final bar = find.byKey(const ValueKey('queue-scrollbar'));

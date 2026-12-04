@@ -1367,6 +1367,42 @@ void main() {
     });
   }
 
+  testWidgets('removing the upcoming item during a countdown invalidates it and previews the new next item', (tester) async {
+    final prefs = GetIt.instance<UserPreferences>();
+    await prefs.set(UserPreferences.nextUpBehavior, NextUpBehavior.extended);
+    await prefs.set(UserPreferences.nextUpTimeout, 2000);
+    await prefs.set(UserPreferences.autoplayNextEpisode, true);
+    const a = AggregatedItem(id: 'ep1', serverId: 'server', rawData: {'Id': 'ep1', 'Type': 'Episode', 'SeriesId': 'series'});
+    const b = AggregatedItem(id: 'ep2', serverId: 'server', rawData: {'Id': 'ep2', 'Type': 'Episode', 'SeriesId': 'series'});
+    const c = AggregatedItem(id: 'ep3', serverId: 'server', rawData: {'Id': 'ep3', 'Type': 'Episode', 'SeriesId': 'series'});
+    manager.queueService.setQueue([a, b, c]);
+    await mountPlayer(tester);
+    manager.state.setDuration(const Duration(seconds: 10));
+    manager.state.setPosition(const Duration(milliseconds: 9500));
+    await tester.pump();
+    await tester.pump();
+    final old = tester.widget<NextUpOverlay>(find.byType(NextUpOverlay));
+    expect(old.nextItem?.id, 'ep2');
+    final current = manager.queueService.currentOccurrenceIdentity;
+    final upcoming = manager.queueService.occurrences[1].identity;
+    expect(manager.queueService.removeOccurrence(upcoming, expectedRevision: manager.queueService.revision), isTrue);
+    old.onTimeout!();
+    await tester.pump();
+    expect(manager.finishedNextInQueueCalls, 0);
+    expect(manager.queueService.currentIndex, 0);
+    expect(identical(manager.queueService.currentOccurrenceIdentity, current), isTrue);
+    manager.state.setPosition(const Duration(milliseconds: 9600));
+    await tester.pump();
+    await tester.pump();
+    final fresh = tester.widget<NextUpOverlay>(find.byType(NextUpOverlay));
+    expect(fresh.nextItem?.id, 'ep3');
+    fresh.onTimeout!();
+    await tester.pump();
+    final calls = manager.finishedNextInQueueCalls;
+    await tester.pumpWidget(const SizedBox());
+    expect(calls, 1);
+  });
+
   testWidgets('mode changes invalidate old previews and start a fresh Repeat All countdown', (tester) async {
     final prefs = GetIt.instance<UserPreferences>();
     await prefs.set(UserPreferences.nextUpBehavior, NextUpBehavior.extended);
@@ -2093,6 +2129,27 @@ void main() {
     await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
     await tester.pump();
     expect(manager.seeks.last, const Duration(seconds: 30));
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('same-occurrence session edits preserve an in-flight direct seek base', (tester) async {
+    const a = AggregatedItem(id: 'a', serverId: 'server', rawData: {'Id': 'a', 'Type': 'Movie'});
+    const b = AggregatedItem(id: 'b', serverId: 'server', rawData: {'Id': 'b', 'Type': 'Movie'});
+    manager.queueService.setQueue([a, b]);
+    await mountPlayer(tester);
+    manager.state.setDuration(const Duration(hours: 2));
+    manager.state.setPosition(const Duration(minutes: 30));
+    manager.state.setPlaying(true);
+    await tester.pump(); await tester.pump(const Duration(seconds: 10));
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+    await tester.pump(const Duration(milliseconds: 100));
+    final rows = manager.queueService.occurrences;
+    manager.queueService.moveOccurrence(rows[1].identity, before: rows[0].identity,
+      expectedRevision: manager.queueService.revision);
+    await tester.pump();
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+    await tester.pump();
+    expect(manager.seeks.last, const Duration(minutes: 31));
     await tester.pumpWidget(const SizedBox());
   });
 

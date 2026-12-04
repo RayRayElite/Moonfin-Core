@@ -2876,6 +2876,16 @@
       }
     }
   },
+  "queueEditSessionOnly": "Edits affect this playback queue, not your saved playlist.",
+  "@queueEditSessionOnly": {"description": "Hint shown in live playback queue edit mode; no saved server playlist is changed"},
+  "queueEditShuffleHint": "Shuffled moves affect only the shuffled order. Turning shuffle off restores the edited unshuffled order.",
+  "@queueEditShuffleHint": {"description": "Explains the restoration policy for live queue moves while shuffle is enabled; removals persist"},
+  "queueCurrentCannotRemove": "The playing item cannot be removed",
+  "@queueCurrentCannotRemove": {"description": "Disabled removal action for the currently playing queue occurrence; moving it is allowed"},
+  "queueEntryActions": "Queue entry actions",
+  "@queueEntryActions": {"description": "Tooltip and accessible label for the live queue occurrence move/remove menu"},
+  "queueDragToMove": "Drag to move",
+  "@queueDragToMove": {"description": "Tooltip for the live playback queue reorder handle in Edit mode"},
   "queueJumpToCurrent": "Jump to current item",
   "@queueJumpToCurrent": {
     "description": "Action in the playback queue that scrolls to the active queue occurrence without changing playback"

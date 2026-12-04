@@ -1078,8 +1078,24 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
         );
       }
     }
+    var observedQueueOccurrence = _queue.currentOccurrenceIdentity;
     _queueSub = _queue.queueChangedStream.listen((_) {
       _nextUpGeneration++;
+      final currentOccurrence = _queue.currentOccurrenceIdentity;
+      if (identical(observedQueueOccurrence, currentOccurrence)) {
+        // Structural/mode changes invalidate the next preview, not this file's
+        // seek base, segments, subtitles or played-episode counter.
+        if (!_queueButtonEligible) _closeQueuePanel();
+        unawaited(_loadNextAirDate());
+        _manager.releaseAutoNextSuppression();
+        setState(() {
+          _showNextUp = false;
+          _nextUpItem = null;
+          _nextUpDismissed = false;
+        });
+        return;
+      }
+      observedQueueOccurrence = currentOccurrence;
       // Queue notifications, unlike position updates, can change occurrence or
       // source even when media IDs/objects repeat. Never reuse an old seek base.
       _directSeekSettle?.cancel();
@@ -8344,6 +8360,11 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
               showOverview: !_prefs.effectiveHideDetailsMediaDescription,
               canNavigate: _canNavigateQueue,
               canChangeModes: _canChangeQueueModes,
+              canEdit: () => _canChangeQueueModes() && _manager.canEditQueue,
+              onMove: (identity, before, revision) => _canChangeQueueModes() &&
+                  _manager.tryMoveQueueOccurrence(identity, before: before, expectedRevision: revision),
+              onRemove: (identity, revision) => _canChangeQueueModes() &&
+                  _manager.tryRemoveQueueOccurrence(identity, expectedRevision: revision),
               readOnlyReason: () => _queueReadOnlyReason(queueL10n),
               onShuffle: () async => _canChangeQueueModes() && _manager.tryToggleQueueShuffle(),
               onRepeat: () async => _canChangeQueueModes() && _manager.tryToggleQueueRepeat(),

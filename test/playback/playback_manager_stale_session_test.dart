@@ -652,6 +652,76 @@ void main() {
     expect(backend.playedUrls, hasLength(1));
   });
 
+  for (final edited in [true, false]) {
+    test('season prefetch validates the actual queue revision edited=$edited', () async {
+      final backend = _TestBackend();
+      final manager = _manager(backend, _TestResolver(), _TestService());
+      addTearDown(manager.dispose);
+      final result = Completer<List<dynamic>>();
+      manager.setNextSeasonItemsProvider((_, _, _) => result.future);
+      await manager.playItems([{'Id': 'a'}, {'Id': 'b'}, {'Id': 'c'}], startIndex: 2);
+      if (edited) {
+        final rows = manager.queueService.occurrences;
+        manager.queueService.moveOccurrence(rows[0].identity, before: rows[2].identity,
+          expectedRevision: manager.queueService.revision);
+      }
+      result.complete([{'Id': 'd'}]);
+      await Future<void>.delayed(Duration.zero);
+      expect(manager.queueService.length, edited ? 3 : 4);
+    });
+  }
+
+  test('strict live edits preserve progress source backend and exact duplicate occurrence', () async {
+    final backend = _TestBackend();
+    final manager = _manager(backend, _TestResolver(), _TestService());
+    addTearDown(manager.dispose);
+    final a = {'Id': 'a', 'Type': 'Movie'};
+    final source = PlaylistQueueOrigin(playlistId: 'p', serverId: 's', userId: 'u');
+    manager.queueService.setQueue([a, {'Id': 'b'}, a], source: source);
+    await manager.startQueuedPlayback();
+    backend.currentPosition = const Duration(seconds: 13);
+    manager.state.setPosition(const Duration(seconds: 13));
+    final current = manager.queueService.currentOccurrenceIdentity!;
+    final other = manager.queueService.occurrences[2].identity;
+    final stops = backend.stopCalls;
+    expect(manager.tryMoveQueueOccurrence(other, before: current, expectedRevision: manager.queueService.revision), isTrue);
+    expect(manager.queueService.currentIndex, 1);
+    expect(manager.tryRemoveQueueOccurrence(current, expectedRevision: manager.queueService.revision), isFalse);
+    expect(manager.tryRemoveQueueOccurrence(other, expectedRevision: manager.queueService.revision), isTrue);
+    expect(manager.queueService.currentOccurrenceIdentity, same(current));
+    expect(manager.queueService.source, same(source));
+    expect(manager.state.position, const Duration(seconds: 13));
+    expect(backend.playedUrls, hasLength(1));
+    expect(backend.stopCalls, stops);
+  });
+
+  test('strict live edits reject opening stopping stale and raw offline requests', () async {
+    final backend = _TestBackend()..playGate = Completer<void>();
+    final openGate = backend.playGate!;
+    final manager = _manager(backend, _TestResolver(), _TestService());
+    addTearDown(manager.dispose);
+    manager.queueService.setQueue([{'Id': 'a'}, {'Id': 'b'}]);
+    final target = manager.queueService.occurrences.last.identity;
+    final entered = Completer<void>();
+    backend.onPlay = (_) { if (!entered.isCompleted) entered.complete(); };
+    final starting = manager.startQueuedPlayback();
+    await entered.future;
+    expect(manager.tryRemoveQueueOccurrence(target, expectedRevision: manager.queueService.revision), isFalse);
+    openGate.complete();
+    await starting;
+    final old = manager.queueService.revision;
+    manager.queueService.addItems([{'Id': 'c'}]);
+    expect(manager.tryRemoveQueueOccurrence(target, expectedRevision: old), isFalse);
+    final gate = Completer<void>();
+    backend..stopGate = gate..stopEntered = Completer<void>();
+    final stopping = manager.stopForBackground(manager.queueService.currentItem);
+    await backend.stopEntered!.future;
+    expect(manager.tryRemoveQueueOccurrence(target, expectedRevision: manager.queueService.revision), isFalse);
+    gate.complete(); await stopping;
+    manager.queueService.setQueue(['file:///fixture/a', 'file:///fixture/b']);
+    expect(manager.canEditQueue, isFalse);
+  });
+
   test('Repeat One completion owns exactly one restart despite repeated completion pulses', () async {
     final backend = _TestBackend();
     final manager = _manager(backend, _TestResolver(), _TestService());
