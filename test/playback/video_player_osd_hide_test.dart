@@ -494,6 +494,8 @@ void main() {
       expect(manager.seeks, isEmpty);
       expect(manager.queueService.currentIndex, 1);
       expect(find.byType(VideoQueuePanel), findsOneWidget);
+      await tester.ensureVisible(find.byKey(const ValueKey('queue-item-2')));
+      await tester.pumpAndSettle();
       await tester.tap(find.byKey(const ValueKey('queue-item-2')));
       await tester.pumpAndSettle();
       expect(manager.selectedQueueIndices, [2]);

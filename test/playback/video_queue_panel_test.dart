@@ -70,6 +70,207 @@ Widget host(
 );
 
 void main() {
+  testWidgets('search selects the original occurrence without changing queue order', (tester) async {
+    final shared = movie('same', 'Matched movie');
+    final queue = QueueService()..setQueue([movie('a', 'Other'), shared, shared]);
+    addTearDown(queue.dispose);
+    final before = queue.occurrences.map((e) => e.identity).toList();
+    int? selected;
+    await tester.pumpWidget(host(queue, select: (i) async { selected = i; }));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byKey(const ValueKey('queue-search')), 'MATCHED');
+    await tester.pumpAndSettle();
+    expect(find.text('Other'), findsNothing);
+    await tester.tap(find.byKey(const ValueKey('queue-item-2')));
+    await tester.pumpAndSettle();
+    expect(selected, 2);
+    expect(queue.occurrences.map((e) => e.identity).toList(), before);
+  });
+
+  testWidgets('episode search handles series and season episode metadata', (tester) async {
+    final episode = AggregatedItem(id: 'ep', serverId: 'fixture', rawData: {
+      'Id': 'ep', 'Name': 'The Arrival', 'Type': 'Episode', 'SeriesName': 'Voyager',
+      'ParentIndexNumber': 2, 'IndexNumber': 7,
+    });
+    final queue = QueueService()..setQueue([movie('a', 'Other'), episode]);
+    addTearDown(queue.dispose);
+    await tester.pumpWidget(host(queue));
+    await tester.pumpAndSettle();
+    for (final term in ['voyager', 'season 2', 'episode 7', 's02e07', 'the arrival']) {
+      await tester.enterText(find.byKey(const ValueKey('queue-search')), term);
+      await tester.pumpAndSettle();
+      expect(find.text('The Arrival'), findsOneWidget, reason: term);
+      expect(find.text('Other'), findsNothing, reason: term);
+    }
+    await tester.enterText(find.byKey(const ValueKey('queue-search')), 'not present');
+    await tester.pumpAndSettle();
+    expect(find.text('No results'), findsOneWidget);
+    await tester.tap(find.byTooltip('Clear'));
+    await tester.pumpAndSettle();
+    expect(find.text('Other'), findsOneWidget);
+  });
+
+  testWidgets('keyboard can move from search to position jump and return focus', (tester) async {
+    final queue = QueueService()..setQueue([movie('a', 'First'), movie('b', 'Second')]);
+    addTearDown(queue.dispose);
+    await tester.pumpWidget(host(queue));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('queue-search')));
+    await tester.pumpAndSettle();
+    await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+    await tester.pumpAndSettle();
+    final jump = tester.widget<IconButton>(find.byKey(const ValueKey('queue-jump-position')));
+    expect(jump.focusNode!.hasFocus, isTrue);
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byKey(const ValueKey('queue-position-input')), '2');
+    await tester.testTextInput.receiveAction(TextInputAction.done);
+    await tester.pumpAndSettle();
+    expect(jump.focusNode!.hasFocus, isTrue);
+    expect(queue.currentIndex, 0);
+  });
+
+  testWidgets('search also matches displayed movie metadata', (tester) async {
+    final film = AggregatedItem(id: 'a', serverId: 'fixture', rawData: {
+      'Id': 'a', 'Name': 'Film', 'Type': 'Movie', 'ProductionYear': 1998, 'OfficialRating': 'PG-13',
+    });
+    final queue = QueueService()..setQueue([film, movie('b', 'Other')]);
+    addTearDown(queue.dispose);
+    await tester.pumpWidget(host(queue));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byKey(const ValueKey('queue-search')), '1998');
+    await tester.pumpAndSettle();
+    expect(find.text('Film'), findsOneWidget);
+    expect(find.text('Other'), findsNothing);
+  });
+
+  testWidgets('filtered move up uses the adjacent original occurrence', (tester) async {
+    final queue = QueueService()..setQueue([movie('a', 'One'), movie('b', 'Hidden'), movie('c', 'Match')]);
+    addTearDown(queue.dispose);
+    final moved = queue.occurrences[2].identity;
+    final hidden = queue.occurrences[1].identity;
+    await tester.pumpWidget(host(queue,
+      move: (id, anchor, revision) => queue.moveOccurrence(id, before: anchor, expectedRevision: revision),
+      remove: (id, revision) => queue.removeOccurrence(id, expectedRevision: revision)));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byKey(const ValueKey('queue-search')), 'Match');
+    await tester.tap(find.byKey(const ValueKey('queue-edit')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(ValueKey<Object>(moved)));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Move Up'));
+    await tester.pumpAndSettle();
+    expect(queue.occurrences[1].identity, same(moved));
+    expect(queue.occurrences[2].identity, same(hidden));
+  });
+
+  testWidgets('jump to current clears a filter that hides the active occurrence', (tester) async {
+    final queue = QueueService()..setQueue([movie('a', 'Active'), movie('b', 'Matched')]);
+    addTearDown(queue.dispose);
+    await tester.pumpWidget(host(queue));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byKey(const ValueKey('queue-search')), 'Matched');
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('queue-jump-current')));
+    await tester.pumpAndSettle();
+    expect(tester.widget<TextField>(find.byKey(const ValueKey('queue-search'))).controller!.text, isEmpty);
+    expect(find.text('Active'), findsOneWidget);
+    expect(queue.currentIndex, 0);
+  });
+
+  testWidgets('jump to position reveals the last original occurrence without playback', (tester) async {
+    final queue = QueueService()..setQueue([for (var i = 0; i < 40; i++) movie('$i', 'Item $i')]);
+    addTearDown(queue.dispose);
+    var selections = 0;
+    await tester.pumpWidget(host(queue, select: (_) async { selections++; }));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('queue-jump-position')));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byKey(const ValueKey('queue-position-input')), '40');
+    await tester.tap(find.byKey(const ValueKey('queue-position-confirm')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('queue-item-39')), findsOneWidget);
+    expect(selections, 0);
+    expect(queue.currentIndex, 0);
+  });
+
+  testWidgets('search remains lazy for a 1239 item queue and playback does not scroll it', (tester) async {
+    final queue = QueueService()..setQueue([for (var i = 0; i < 1239; i++) movie('$i', 'Entry $i')]);
+    addTearDown(queue.dispose);
+    await tester.pumpWidget(host(queue));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byKey(const ValueKey('queue-search')), 'Entry 12');
+    await tester.pumpAndSettle();
+    expect(find.byType(PlayerMediaRow).evaluate().length, lessThan(30));
+    expect(find.text('50 of 1239 matches'), findsOneWidget);
+    final controller = tester.widget<RawScrollbar>(find.byKey(const ValueKey('queue-scrollbar'))).controller!;
+    final before = controller.offset;
+    queue.jumpTo(1200);
+    await tester.pumpAndSettle();
+    expect(controller.offset, before);
+  });
+
+  testWidgets('position dialog refuses a queue replaced before submission', (tester) async {
+    final queue = QueueService()..setQueue([movie('a', 'Old'), movie('b', 'Old 2')]);
+    addTearDown(queue.dispose);
+    await tester.pumpWidget(host(queue));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('queue-jump-position')));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byKey(const ValueKey('queue-position-input')), '2');
+    queue.setQueue([movie('c', 'New'), movie('d', 'New 2')]);
+    await tester.tap(find.byKey(const ValueKey('queue-position-confirm')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('queue-position-input')), findsOneWidget);
+    expect(find.text('The queue changed. Close and reopen this action.'), findsOneWidget);
+    expect(queue.currentIndex, 0);
+  });
+
+  testWidgets('a pending position jump does not follow a replaced queue', (tester) async {
+    final queue = QueueService()..setQueue([for (var i = 0; i < 40; i++) movie('$i', 'Old $i')]);
+    addTearDown(queue.dispose);
+    await tester.pumpWidget(host(queue));
+    await tester.pumpAndSettle();
+    final controller = tester.widget<RawScrollbar>(find.byKey(const ValueKey('queue-scrollbar'))).controller!;
+    await tester.tap(find.byKey(const ValueKey('queue-jump-position')));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byKey(const ValueKey('queue-position-input')), '40');
+    await tester.tap(find.byKey(const ValueKey('queue-position-confirm')));
+    queue.setQueue([for (var i = 0; i < 40; i++) movie('n$i', 'New $i')]);
+    await tester.pumpAndSettle();
+    expect(controller.offset, 0);
+    expect(queue.currentIndex, 0);
+  });
+
+  testWidgets('jump rejects invalid positions and rechecks queue length', (tester) async {
+    final queue = QueueService()..setQueue([movie('a', 'A'), movie('b', 'B')]);
+    addTearDown(queue.dispose);
+    await tester.pumpWidget(host(queue));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('queue-jump-position')));
+    await tester.pumpAndSettle();
+    for (final value in ['0', '3', '']) {
+      await tester.enterText(find.byKey(const ValueKey('queue-position-input')), value);
+      await tester.tap(find.byKey(const ValueKey('queue-position-confirm')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('queue-position-input')), findsOneWidget);
+    }
+    await tester.enterText(find.byKey(const ValueKey('queue-position-input')), '2');
+    queue.removeAt(1);
+    await tester.tap(find.byKey(const ValueKey('queue-position-confirm')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('queue-position-input')), findsOneWidget);
+    await tester.tap(find.text('Cancel'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('queue-jump-position')));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byKey(const ValueKey('queue-position-input')), '1');
+    await tester.tap(find.byKey(const ValueKey('queue-position-confirm')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('queue-item-0')), findsOneWidget);
+    expect(queue.currentIndex, 0);
+  });
+
   testWidgets('an open row menu is dismissed if its lazy anchor leaves the list', (tester) async {
     final queue = QueueService()..setQueue([for (var i = 0; i < 40; i++) movie('$i', 'Item $i')]);
     addTearDown(queue.dispose);
@@ -155,7 +356,7 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.byKey(const ValueKey('queue-edit')));
     await tester.pumpAndSettle();
-    final anchor = ValueKey<Object>(queue.occurrences[4].identity);
+    final anchor = ValueKey<Object>(queue.occurrences[3].identity);
     await tester.tap(find.byKey(anchor));
     await tester.pumpAndSettle();
     expect(find.text('Move Up'), findsOneWidget);
@@ -339,6 +540,9 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byType(ReorderableListView), findsOneWidget);
     expect(find.textContaining('not your saved playlist'), findsOneWidget);
+    final controller = tester.widget<RawScrollbar>(find.byKey(const ValueKey('queue-scrollbar'))).controller!;
+    controller.jumpTo(controller.position.maxScrollExtent);
+    await tester.pumpAndSettle();
     await tester.ensureVisible(find.byKey(ValueKey<Object>(other)));
     await tester.pumpAndSettle();
     await tester.tap(find.byKey(ValueKey<Object>(other)));
@@ -1138,6 +1342,9 @@ void main() {
           },
         ),
       );
+      await tester.pumpAndSettle();
+      final controller = tester.widget<RawScrollbar>(find.byKey(const ValueKey('queue-scrollbar'))).controller!;
+      controller.jumpTo(controller.position.maxScrollExtent);
       await tester.pumpAndSettle();
       await tester.tap(find.byKey(const ValueKey('queue-item-2')));
       await tester.pump();

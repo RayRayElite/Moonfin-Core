@@ -80,6 +80,17 @@ class _QueueMenuLifetimeState extends State<_QueueMenuLifetime> {
 
 class _VideoQueuePanelState extends State<VideoQueuePanel> {
   static const _rowExtent = 130.0;
+  final _search = TextEditingController();
+  final _searchFocus = FocusNode(debugLabel: 'Queue search');
+  final _clearSearchFocus = FocusNode(debugLabel: 'Clear queue search');
+  final _jumpPositionFocus = FocusNode(debugLabel: 'Jump to queue position');
+  String _query = '';
+  int _searchRevision = -1;
+  final _searchText = <Object, String>{};
+  QueueService? _cachedQueue;
+  int _cachedRevision = -1;
+  String? _cachedQuery;
+  List<int>? _cachedPositions;
   final _rowFocus = <Object, FocusNode>{};
   final _menus = <Object, MenuController>{};
   Object? _initialOccurrence;
@@ -129,6 +140,13 @@ class _VideoQueuePanelState extends State<VideoQueuePanel> {
     }
   }
 
+  void _setQuery(String value) {
+    _closeMenus();
+    ++_jumpGeneration;
+    setState(() => _query = value.trim().toLowerCase());
+    if (_scroll.hasClients) _scroll.jumpTo(0);
+  }
+
   @override
   void didUpdateWidget(covariant VideoQueuePanel oldWidget) {
     super.didUpdateWidget(oldWidget);
@@ -142,6 +160,10 @@ class _VideoQueuePanelState extends State<VideoQueuePanel> {
   @override
   void dispose() {
     _queueChanges?.cancel();
+    _search.dispose();
+    _searchFocus.dispose();
+    _clearSearchFocus.dispose();
+    _jumpPositionFocus.dispose();
     widget.navigationChanges?.removeListener(_closeMenus);
     _scroll.dispose();
     for (final node in _rowFocus.values) {
@@ -156,14 +178,14 @@ class _VideoQueuePanelState extends State<VideoQueuePanel> {
   int _jumpGeneration = 0;
   bool _busy = false;
   bool _failed = false;
-  Future<void> _select(int index, dynamic expected, int epoch) async {
-    final items = widget.queue.items;
-    if (_busy ||
+  Future<void> _select(int index, Object identity, int epoch, String query) async {
+    final entries = widget.queue.occurrences;
+    if (_busy || query != _query ||
         epoch != widget.queue.occurrenceRevision ||
         !_canNavigate ||
         (index == widget.queue.currentIndex && !_failedCurrent) ||
-        index >= items.length ||
-        !identical(items[index], expected)) {
+        index < 0 || index >= entries.length ||
+        !identical(entries[index].identity, identity)) {
       return;
     }
     await _perform(() => widget.onSelect(index));
@@ -205,6 +227,11 @@ class _VideoQueuePanelState extends State<VideoQueuePanel> {
   void _jumpToCurrent() {
     final index = widget.queue.currentIndex;
     if (index < 0 || index >= widget.queue.length) return;
+    if (_query.isNotEmpty) {
+      _search.clear();
+      _closeMenus();
+      setState(() => _query = '');
+    }
     final epoch = widget.queue.occurrenceRevision;
     final source = widget.queue.source;
     final request = ++_jumpGeneration;
@@ -220,6 +247,61 @@ class _VideoQueuePanelState extends State<VideoQueuePanel> {
       _scroll.jumpTo((index * _rowExtent).clamp(
         _scroll.position.minScrollExtent, _scroll.position.maxScrollExtent,
       ));
+    });
+  }
+
+  Future<void> _jumpToPosition() async {
+    final openingRequest = ++_jumpGeneration;
+    final openingQueue = widget.queue;
+    final openingRevision = openingQueue.revision;
+    var text = '';
+    var invalid = false;
+    final l10n = AppLocalizations.of(context);
+    final target = await showDialog<({int index, Object identity, int revision})>(
+      context: context,
+      builder: (dialogContext) => StatefulBuilder(builder: (dialogContext, update) {
+        void submit() {
+          if (!identical(openingQueue, widget.queue) || openingRevision != openingQueue.revision) {
+            update(() => invalid = true);
+            return;
+          }
+          final index = (int.tryParse(text) ?? 0) - 1;
+          final entries = widget.queue.occurrences;
+          if (index < 0 || index >= entries.length) { update(() => invalid = true); return; }
+          Navigator.pop(dialogContext, (index: index, identity: entries[index].identity, revision: widget.queue.revision));
+        }
+        return AlertDialog(
+          title: Text(l10n.queueJumpToPosition),
+          content: TextField(
+            key: const ValueKey('queue-position-input'), autofocus: true,
+            keyboardType: TextInputType.number,
+            inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+            decoration: InputDecoration(labelText: '${l10n.position} (1–${widget.queue.length})',
+              errorText: invalid ? (!identical(openingQueue, widget.queue) || openingRevision != openingQueue.revision
+                  ? l10n.queuePositionChanged : '${l10n.position}: 1–${widget.queue.length}') : null),
+            onChanged: (value) { text = value; if (invalid) update(() => invalid = false); },
+            onSubmitted: (_) => submit(),
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(dialogContext), child: Text(l10n.cancel)),
+            TextButton(key: const ValueKey('queue-position-confirm'), onPressed: submit, child: Text(l10n.go)),
+          ],
+        );
+      }),
+    );
+    if (!mounted || target == null || openingRequest != _jumpGeneration) return;
+    if (_query.isNotEmpty) { _search.clear(); setState(() => _query = ''); }
+    _closeMenus();
+    final request = ++_jumpGeneration;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      final entries = widget.queue.occurrences;
+      if (!mounted || request != _jumpGeneration || !_scroll.hasClients ||
+          target.revision != widget.queue.revision || target.index >= entries.length ||
+          !identical(entries[target.index].identity, target.identity)) {
+        return;
+      }
+      _scroll.jumpTo((target.index * _rowExtent).clamp(
+        _scroll.position.minScrollExtent, _scroll.position.maxScrollExtent));
     });
   }
 
@@ -302,6 +384,7 @@ class _VideoQueuePanelState extends State<VideoQueuePanel> {
 
   Future<void> _edit(bool Function() action, Object target, int revision, {int? removedIndex}) async {
     if (!_canEdit || revision != widget.queue.revision) return;
+    final generation = _jumpGeneration;
     var applied = false;
     await _perform(() async { applied = action(); return applied; }, actionName: 'edit');
     if (!applied || !mounted) return;
@@ -313,14 +396,27 @@ class _VideoQueuePanelState extends State<VideoQueuePanel> {
       focusTarget = entries[removedIndex.clamp(0, entries.length - 1)].identity;
     }
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted || after != widget.queue.revision) return;
-      final index = widget.queue.occurrences.indexWhere((e) => identical(e.identity, focusTarget));
-      if (index < 0 || !_scroll.hasClients) return;
+      if (!mounted || after != widget.queue.revision || generation != _jumpGeneration) return;
+      final entries = widget.queue.occurrences;
+      final positions = _matchingPositions(entries, after);
+      var index = positions.indexWhere((i) => identical(entries[i].identity, focusTarget));
+      if (index < 0 && removedIndex != null && positions.isNotEmpty) {
+        index = positions.indexWhere((i) => i >= removedIndex);
+        if (index < 0) index = positions.length - 1;
+        focusTarget = entries[positions[index]].identity;
+      }
+      if (index < 0) { _searchFocus.requestFocus(); return; }
+      if (!_scroll.hasClients) return;
       final node = _rowFocus[focusTarget];
-      if (node?.context?.mounted == true) { node!.requestFocus(); return; }
+      if (node?.context?.mounted == true && index * _rowExtent >= _scroll.offset &&
+          (index + 1) * _rowExtent <= _scroll.offset + _scroll.position.viewportDimension) {
+        node!.requestFocus();
+        return;
+      }
       _scroll.jumpTo((index * _rowExtent).clamp(0.0, _scroll.position.maxScrollExtent));
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted && after == widget.queue.revision && _rowFocus[focusTarget]?.context?.mounted == true) {
+        if (mounted && after == widget.queue.revision && generation == _jumpGeneration &&
+            _rowFocus[focusTarget]?.context?.mounted == true) {
           _rowFocus[focusTarget]!.requestFocus();
         }
       });
@@ -328,39 +424,43 @@ class _VideoQueuePanelState extends State<VideoQueuePanel> {
   }
 
   Widget _queueList(BuildContext context, List<({Object identity, dynamic item})> entries,
-      int epoch, int revision, double width) {
+      List<int> positions, int epoch, int revision, double width) {
     final l10n = AppLocalizations.of(context);
-    if (entries.isEmpty) return Center(child: Text(l10n.queueIsEmpty));
+    final query = _query;
+    if (positions.isEmpty) return Center(child: Text(entries.isEmpty ? l10n.queueIsEmpty : l10n.noResults));
     Widget row(BuildContext context, int index) {
-      final entry = entries[index];
+      final actualIndex = positions[index];
+      final entry = entries[actualIndex];
       final raw = entry.item;
       final item = raw is AggregatedItem ? raw : AggregatedItem(
         id: raw is Map<String, dynamic> ? raw['Id']?.toString() ?? '' : '', serverId: '',
         rawData: raw is Map<String, dynamic> ? raw : const {});
       final menu = _menus.putIfAbsent(entry.identity, MenuController.new);
       final card = PlayerMediaRow(
-        key: ValueKey('queue-item-$index'), focusableWhenDisabled: true,
+        key: ValueKey('queue-item-$actualIndex'), focusableWhenDisabled: true,
         item: item, imageUrl: _imageUrl(raw), cacheManager: queueArtworkCacheManager,
-        title: item.name.isNotEmpty ? item.name : l10n.syncPlayQueueItemFallback(index + 1),
-        contextLabel: _metadata(l10n, item), isPlaying: index == widget.queue.currentIndex,
+        title: item.name.isNotEmpty ? item.name : l10n.syncPlayQueueItemFallback(actualIndex + 1),
+        contextLabel: _query.isEmpty ? _metadata(l10n, item) : '${actualIndex + 1} / ${entries.length} · ${_metadata(l10n, item)}',
+        isPlaying: identical(entry.identity, widget.queue.currentOccurrenceIdentity),
         showPlayingIndicator: true, showMarkers: false, showOverview: widget.showOverview,
         thumbnailWidth: (width * .25).clamp(_isEditing ? 64.0 : 80.0, _isEditing ? 120.0 : 160.0),
         focusNode: _rowFocus.putIfAbsent(entry.identity, () => FocusNode(debugLabel: 'Queue occurrence $index')),
         autofocus: !_initialFocusClaimed && identical(entry.identity, _initialOccurrence),
         onSelect: _isEditing ? (_canEdit ? () => menu.open() : null)
-            : (!_canNavigate ? null : () => _select(index, raw, epoch)),
+            : (!_canNavigate ? null : () => _select(actualIndex, entry.identity, epoch, query)),
       );
       return Row(key: ObjectKey(entry.identity), children: [Expanded(child: card),
         if (_isEditing) SizedBox(width: 40, child: Column(mainAxisSize: MainAxisSize.min, children: [
-          ReorderableDragStartListener(index: index, enabled: _canEdit,
+          ReorderableDragStartListener(index: index, enabled: _canEdit && _query.isEmpty,
             child: Tooltip(message: l10n.queueDragToMove,
               child: SizedBox(height: 40, child: Icon(Icons.drag_handle, color: _canEdit ? Colors.white70 : Colors.white38)))),
           SizedBox(key: ValueKey(entry.identity), child: Builder(builder: (context) {
             void select(_QueueEditAction action) {
+              if (query != _query) return;
               if (action == _QueueEditAction.remove) {
-                unawaited(_edit(() => widget.onRemove!(entry.identity, revision), entry.identity, revision, removedIndex: index));
+                unawaited(_edit(() => widget.onRemove!(entry.identity, revision), entry.identity, revision, removedIndex: actualIndex));
               } else {
-                final anchorIndex = action == _QueueEditAction.up ? index - 1 : index + 2;
+                final anchorIndex = action == _QueueEditAction.up ? actualIndex - 1 : actualIndex + 2;
                 if (anchorIndex < 0) return;
                 final anchor = anchorIndex >= entries.length ? null : entries[anchorIndex].identity;
                 unawaited(_edit(() => widget.onMove!(entry.identity, anchor, revision), entry.identity, revision));
@@ -397,9 +497,9 @@ class _VideoQueuePanelState extends State<VideoQueuePanel> {
                 }
               },
               menuChildren: [
-                menuItem(MenuItemButton(autofocus: index > 0, onPressed: _canEdit && index > 0 ? () => select(_QueueEditAction.up) : null,
+                menuItem(MenuItemButton(autofocus: actualIndex > 0, onPressed: _canEdit && actualIndex > 0 ? () => select(_QueueEditAction.up) : null,
                   child: Text(l10n.moveUp))),
-                menuItem(MenuItemButton(autofocus: index == 0 && entries.length > 1, onPressed: _canEdit && index < entries.length - 1 ? () => select(_QueueEditAction.down) : null,
+                menuItem(MenuItemButton(autofocus: actualIndex == 0 && entries.length > 1, onPressed: _canEdit && actualIndex < entries.length - 1 ? () => select(_QueueEditAction.down) : null,
                   child: Text(l10n.moveDown))),
                 menuItem(MenuItemButton(
                   onPressed: _canEdit && !identical(entry.identity, widget.queue.currentOccurrenceIdentity)
@@ -417,8 +517,9 @@ class _VideoQueuePanelState extends State<VideoQueuePanel> {
     }
     final list = _isEditing ? ReorderableListView.builder(
       scrollController: _scroll, itemExtent: _rowExtent, buildDefaultDragHandles: false,
-      padding: const EdgeInsets.symmetric(horizontal: 20), itemCount: entries.length,
+      padding: const EdgeInsets.symmetric(horizontal: 20), itemCount: positions.length,
       onReorderItem: (from, target) {
+        if (query != _query || query.isNotEmpty) return;
         // onReorderItem reports the post-removal index; convert to the
         // before-anchor position that moveOccurrence expects.
         final to = target > from ? target + 1 : target;
@@ -427,7 +528,7 @@ class _VideoQueuePanelState extends State<VideoQueuePanel> {
         unawaited(_edit(() => widget.onMove!(entries[from].identity, anchor, revision), entries[from].identity, revision));
       }, itemBuilder: row,
     ) : ListView.builder(controller: _scroll, itemExtent: _rowExtent,
-      padding: const EdgeInsets.symmetric(horizontal: 20), itemCount: entries.length, itemBuilder: row);
+      padding: const EdgeInsets.symmetric(horizontal: 20), itemCount: positions.length, itemBuilder: row);
     return ScrollConfiguration(behavior: ScrollConfiguration.of(context).copyWith(scrollbars: false),
       child: RawScrollbar(key: const ValueKey('queue-scrollbar'), controller: _scroll,
         thumbVisibility: true, interactive: true, thickness: 6, radius: const Radius.circular(2),
@@ -459,6 +560,45 @@ class _VideoQueuePanelState extends State<VideoQueuePanel> {
     ].join(' · ');
   }
 
+  List<int> _matchingPositions(List<({Object identity, dynamic item})> entries, int revision) {
+    if (identical(_cachedQueue, widget.queue) && _cachedRevision == revision && _cachedQuery == _query) {
+      return _cachedPositions!;
+    }
+    if (!identical(_cachedQueue, widget.queue)) {
+      _searchRevision = -1;
+      _searchText.clear();
+    }
+    _cachedQueue = widget.queue;
+    _cachedRevision = revision;
+    _cachedQuery = _query;
+    if (_query.isEmpty) {
+      return _cachedPositions = List.generate(entries.length, (i) => i, growable: false);
+    }
+    if (_searchRevision != revision) {
+      _searchText.clear();
+      _searchRevision = revision;
+    }
+    final result = <int>[];
+    for (var i = 0; i < entries.length; i++) {
+      final entry = entries[i];
+      final text = _searchText.putIfAbsent(entry.identity, () {
+        final raw = entry.item;
+        final item = raw is AggregatedItem ? raw : AggregatedItem(
+          id: '', serverId: '', rawData: raw is Map<String, dynamic> ? raw : const {});
+        final season = item.parentIndexNumber;
+        final episode = item.indexNumber;
+        return [item.name, item.seriesName ?? '', item.type,
+          if (item.productionYear != null) '${item.productionYear}', item.officialRating ?? '',
+          if (season != null) 'season $season s$season',
+          if (episode != null) 'episode $episode e$episode',
+          if (season != null && episode != null) 's${season.toString().padLeft(2, '0')}e${episode.toString().padLeft(2, '0')}']
+            .join(' ').toLowerCase();
+      });
+      if (text.contains(_query)) result.add(i);
+    }
+    return _cachedPositions = result;
+  }
+
   @override
   Widget build(BuildContext context) => PopScope(
     canPop: !_isEditing || _openMenuOccurrence == null,
@@ -476,6 +616,7 @@ class _VideoQueuePanelState extends State<VideoQueuePanel> {
         final entries = widget.queue.occurrences;
         final items = entries.map((e) => e.item).toList(growable: false);
         final revision = widget.queue.revision;
+        final positions = _matchingPositions(entries, revision);
         final epoch = widget.queue.occurrenceRevision;
         final l10n = AppLocalizations.of(context);
         final name = widget.queue.origin?.name?.trim();
@@ -484,7 +625,7 @@ class _VideoQueuePanelState extends State<VideoQueuePanel> {
           builder: (context, constraints) {
             final panelHeight = math.min(
                 constraints.maxHeight,
-                (constraints.maxWidth >= 480 ? 64 : (constraints.maxWidth < 272 ? 184 : 120)) +
+                (constraints.maxWidth >= 480 ? 128 : (constraints.maxWidth < 272 ? 248 : 184)) +
                     (widget.readOnlyReason?.call() != null ? 64 : 0) +
                     (hasName ? MediaQuery.textScalerOf(context).scale(20) + 12 : 0) +
                     math.max(1, items.length) * _rowExtent +
@@ -544,11 +685,31 @@ class _VideoQueuePanelState extends State<VideoQueuePanel> {
                       child: Text(widget.queue.isShuffled ? l10n.queueEditShuffleHint : l10n.queueEditSessionOnly,
                         style: const TextStyle(color: Colors.white70)),
                     ),
+                    if (_isEditing && _query.isNotEmpty) Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 4),
+                      child: Text(l10n.queueFilteredDragHint, style: const TextStyle(color: Colors.white70)),
+                    ),
                     _toolbar(l10n, items, constraints.maxWidth >= 480),
+                    Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 20),
+                      child: Row(children: [Expanded(child: TextField(
+                        key: const ValueKey('queue-search'), controller: _search, focusNode: _searchFocus,
+                        style: const TextStyle(color: Colors.white),
+                        decoration: InputDecoration(labelText: l10n.search,
+                          suffixIcon: _query.isEmpty ? null : IconButton(focusNode: _clearSearchFocus,
+                            tooltip: l10n.clear, icon: const Icon(Icons.clear),
+                            onPressed: () { _search.clear(); _setQuery(''); })),
+                        onChanged: _setQuery,
+                      )), IconButton(key: const ValueKey('queue-jump-position'), focusNode: _jumpPositionFocus,
+                        tooltip: l10n.queueJumpToPosition, icon: const Icon(Icons.format_list_numbered),
+                        onPressed: entries.isEmpty ? null : _jumpToPosition)]),
+                    ),
+                    if (_query.isNotEmpty) Text(l10n.queueSearchMatches(positions.length, entries.length),
+                      style: const TextStyle(color: Colors.white70)),
                         ]),
                       ),
                     ),
-                    Expanded(child: _queueList(context, entries, epoch, revision, constraints.maxWidth)),
+                    Expanded(child: _queueList(context, entries, positions, epoch, revision, constraints.maxWidth)),
                   ],
                 ),
               ),

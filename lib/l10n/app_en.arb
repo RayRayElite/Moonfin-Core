@@ -2886,6 +2886,14 @@
   "@queueEntryActions": {"description": "Tooltip and accessible label for the live queue occurrence move/remove menu"},
   "queueDragToMove": "Drag to move",
   "@queueDragToMove": {"description": "Tooltip for the live playback queue reorder handle in Edit mode"},
+  "queueJumpToPosition": "Jump to position",
+  "@queueJumpToPosition": {"description": "Scroll to an absolute position in the live playback queue without changing playback"},
+  "queuePositionChanged": "The queue changed. Close and reopen this action.",
+  "@queuePositionChanged": {"description": "A position dialog must be reopened after the live queue changes"},
+  "queueSearchMatches": "{matches} of {total} matches",
+  "@queueSearchMatches": {"description": "Number of filtered live queue occurrences", "placeholders": {"matches": {"type": "int"}, "total": {"type": "int"}}},
+  "queueFilteredDragHint": "Clear search to drag items. Move actions use the full queue order.",
+  "@queueFilteredDragHint": {"description": "Explains live queue editing while search results are filtered"},
   "queueJumpToCurrent": "Jump to current item",
   "@queueJumpToCurrent": {
     "description": "Action in the playback queue that scrolls to the active queue occurrence without changing playback"
