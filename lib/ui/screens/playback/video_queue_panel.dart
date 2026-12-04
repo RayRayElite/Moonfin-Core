@@ -646,7 +646,7 @@ class _VideoQueuePanelState extends State<VideoQueuePanel> {
                   children: [
                     ConstrainedBox(
                       constraints: BoxConstraints(maxHeight: math.max(0.0,
-                        panelHeight - math.min(_rowExtent, panelHeight / 2))),
+                        panelHeight - math.min(_rowExtent, panelHeight / 2) - math.min(10, panelHeight / 2))),
                       child: SingleChildScrollView(
                         primary: false,
                         child: Column(children: [
@@ -700,7 +700,11 @@ class _VideoQueuePanelState extends State<VideoQueuePanel> {
                             tooltip: l10n.clear, icon: const Icon(Icons.clear),
                             onPressed: () { _search.clear(); _setQuery(''); })),
                         onChanged: _setQuery,
-                      )), IconButton(key: const ValueKey('queue-jump-position'), focusNode: _jumpPositionFocus,
+                      )), const SizedBox(width: 8), IconButton(key: const ValueKey('queue-jump-position'), focusNode: _jumpPositionFocus,
+                        style: IconButton.styleFrom(backgroundColor: Colors.white10,
+                          foregroundColor: Colors.white, disabledForegroundColor: Colors.white38,
+                          minimumSize: const Size(48, 48),
+                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12))),
                         tooltip: l10n.queueJumpToPosition, icon: const Icon(Icons.format_list_numbered),
                         onPressed: entries.isEmpty ? null : _jumpToPosition)]),
                     ),
@@ -709,6 +713,7 @@ class _VideoQueuePanelState extends State<VideoQueuePanel> {
                         ]),
                       ),
                     ),
+                    SizedBox(height: math.min(10, panelHeight / 2)),
                     Expanded(child: _queueList(context, entries, positions, epoch, revision, constraints.maxWidth)),
                   ],
                 ),

@@ -753,6 +753,16 @@ void main() {
     expect(rect.height, lessThan(500));
     expect(find.text('Playback queue'), findsOneWidget);
     expect(find.text('Cancel'), findsOneWidget);
+    final search = find.byKey(const ValueKey('queue-search'));
+    final jump = find.byKey(const ValueKey('queue-jump-position'));
+    await tester.ensureVisible(search);
+    await tester.pumpAndSettle();
+    expect(search.hitTestable(), findsOneWidget);
+    expect(jump.hitTestable(), findsOneWidget);
+    final row = tester.getRect(find.byKey(const ValueKey('queue-item-0')));
+    expect(tester.getRect(search).left, row.left);
+    expect(tester.getRect(jump).right, row.right);
+    expect(row.top - tester.getRect(search).bottom, greaterThanOrEqualTo(8));
     expect(tester.takeException(), isNull);
     await tester.sendKeyEvent(LogicalKeyboardKey.escape);
     await tester.pumpAndSettle();

@@ -70,6 +70,35 @@ Widget host(
 );
 
 void main() {
+  testWidgets('search toolbar is aligned and separated from queue rows', (tester) async {
+    final queue = QueueService()..setQueue([movie('a', 'First'), movie('b', 'Second')]);
+    addTearDown(queue.dispose);
+    await tester.pumpWidget(host(queue));
+    await tester.pumpAndSettle();
+    final search = find.byKey(const ValueKey('queue-search'));
+    final jump = find.byKey(const ValueKey('queue-jump-position'));
+    final first = find.byKey(const ValueKey('queue-item-0'));
+    void checkGeometry(Finder bottom) {
+      final searchRect = tester.getRect(search);
+      final jumpRect = tester.getRect(jump);
+      final itemRect = tester.getRect(first);
+      expect(searchRect.left, itemRect.left);
+      expect(jumpRect.right, itemRect.right);
+      expect(jumpRect.center.dy, closeTo(searchRect.center.dy, 1));
+      expect(itemRect.top - tester.getRect(bottom).bottom, greaterThanOrEqualTo(8));
+      expect(jumpRect.size.width, greaterThanOrEqualTo(48));
+      expect(jumpRect.size.height, greaterThanOrEqualTo(48));
+    }
+    checkGeometry(search);
+    await tester.enterText(search, 'First');
+    await tester.pumpAndSettle();
+    checkGeometry(find.text('1 of 2 matches'));
+    await tester.tap(find.byTooltip('Clear'));
+    await tester.pumpAndSettle();
+    expect(find.text('Second'), findsOneWidget);
+    checkGeometry(search);
+  });
+
   testWidgets('search selects the original occurrence without changing queue order', (tester) async {
     final shared = movie('same', 'Matched movie');
     final queue = QueueService()..setQueue([movie('a', 'Other'), shared, shared]);
