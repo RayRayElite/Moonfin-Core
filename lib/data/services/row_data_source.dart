@@ -2066,6 +2066,7 @@ class RowDataSource {
       case HomeRowType.mediaBar:
       case HomeRowType.pluginDynamic:
       case HomeRowType.watchParties:
+      case HomeRowType.continuePlaylists:
         return (row.items, row.totalCount);
     }
 

@@ -188,7 +188,10 @@ class HomeSectionConfig {
   bool get isBuiltin => kind == HomeSectionKind.builtin;
   bool get isPluginDynamic => kind == HomeSectionKind.pluginDynamic;
 
-  static List<HomeSectionConfig> defaults() => const [
+  static List<HomeSectionConfig> defaults() =>
+      _withContinuePlaylists(_baseDefaults);
+
+  static const _baseDefaults = [
     HomeSectionConfig(
       type: HomeSectionType.libraryTilesSmall,
       enabled: true,
@@ -408,6 +411,36 @@ class HomeSectionConfig {
     ),
   ];
 
+  /// Continue Playlists goes right below Continue Watching in a layout that
+  /// has never had it, the defaults included. Everything after Continue
+  /// Watching moves down one, so the user's own order is kept as it was.
+  static List<HomeSectionConfig> _withContinuePlaylists(
+    List<HomeSectionConfig> configs,
+  ) {
+    if (configs.any(
+      (c) => c.isBuiltin && c.type == HomeSectionType.continuePlaylists,
+    )) {
+      return configs;
+    }
+    const added = HomeSectionConfig(
+      type: HomeSectionType.continuePlaylists,
+      enabled: true,
+    );
+    final resume = configs
+        .where((c) => c.isBuiltin && c.type == HomeSectionType.resume)
+        .firstOrNull;
+    if (resume == null) {
+      final last = configs.fold<int>(-1, (m, c) => c.order > m ? c.order : m);
+      return [...configs, added.copyWith(order: last + 1)];
+    }
+    final at = resume.order + 1;
+    return [
+      for (final c in configs)
+        c.order >= at ? c.copyWith(order: c.order + 1) : c,
+      added.copyWith(order: at),
+    ];
+  }
+
   static bool isSupportedJson(Map<String, dynamic> json) {
     if (json['kind'] != HomeSectionKind.pluginDynamic.serializedName) return true;
     final source = json['pluginSource'] as String?;
@@ -428,7 +461,7 @@ class HomeSectionConfig {
           parsed.add(cfg);
         }
       }
-      return _appendMissingBuiltins(parsed);
+      return _appendMissingBuiltins(_withContinuePlaylists(parsed));
     } catch (_) {
       return defaults();
     }

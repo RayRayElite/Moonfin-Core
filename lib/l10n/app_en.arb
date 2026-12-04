@@ -7175,6 +7175,26 @@
   "@continueWatching": {
     "description": "Home section: continue watching"
   },
+  "continuePlaylists": "Continue Playlists",
+  "@continuePlaylists": {
+    "description": "Home section and playlist library section listing saved playlist sessions that can be resumed"
+  },
+  "playlistSessionPosition": "{position} of {total}",
+  "@playlistSessionPosition": {
+    "description": "Where a saved playlist session is in its queue, for example 3 of 120",
+    "placeholders": {
+      "position": {"type": "int"},
+      "total": {"type": "int"}
+    }
+  },
+  "playlistUnavailable": "Playlist unavailable",
+  "@playlistUnavailable": {
+    "description": "Shown on a saved playlist session whose playlist no longer exists on the server"
+  },
+  "playlistSessionOffline": "Offline",
+  "@playlistSessionOffline": {
+    "description": "Shown on a saved playlist session card while the server cannot be reached"
+  },
   "resumeAudio": "Resume Audio",
   "@resumeAudio": {
     "description": "Home section: resume audio"

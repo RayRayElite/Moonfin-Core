@@ -575,6 +575,7 @@ enum HomeSectionType {
   resume('resume'),
   resumeAudio('resumeaudio'),
   resumeBook('resumebook'),
+  continuePlaylists('continueplaylists'),
   activeRecordings('activerecordings'),
   nextUp('nextup'),
   playlists('playlists'),

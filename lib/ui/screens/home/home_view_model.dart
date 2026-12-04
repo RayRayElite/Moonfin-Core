@@ -56,6 +56,7 @@ import '../../../util/seasonal_country.dart';
 import '../../../util/seerr_genre_art.dart';
 import '../../util/home_row_title_localizer.dart';
 import '../../navigation/app_router.dart' show PlayerRouteObserver;
+import '../../navigation/continue_playlists.dart';
 
 class HomeViewModel extends ChangeNotifier {
   /// Cards in a merged row, matching what a single library row shows.
@@ -82,9 +83,16 @@ class HomeViewModel extends ChangeNotifier {
 
   List<HomeRow> _rows = [];
   List<HomeRow> get rows {
-    final base = _emptySectionIds.isEmpty
+    // An empty Continue Playlists row holds its place for when a session is
+    // saved, but takes no room on Home.
+    final base = _emptySectionIds.isEmpty && !_rows.any(_isEmptySessionsRow)
         ? _rows
-        : _rows.where((row) => !_isEmptySectionPlaceholder(row)).toList();
+        : _rows
+              .where(
+                (row) =>
+                    !_isEmptySectionPlaceholder(row) && !_isEmptySessionsRow(row),
+              )
+              .toList();
     final party = _watchPartyRow;
     return party == null ? base : [party, ...base];
   }
@@ -224,7 +232,64 @@ class HomeViewModel extends ChangeNotifier {
   /// Called again when the resume and next up rows refresh on their own, or
   /// the next cold start paints the ones from before the last episode
   /// finished.
-  void _saveRowCache() => unawaited(_cacheStore.write(_homeCacheKey(), _rows));
+  // Saved playlist sessions are read from this device on every load, so a
+  // cached copy would only show ones already finished or dismissed.
+  void _saveRowCache() => unawaited(
+    _cacheStore.write(_homeCacheKey(), [
+      for (final row in _rows)
+        if (row.rowType != HomeRowType.continuePlaylists) row,
+    ]),
+  );
+
+  static bool _isEmptySessionsRow(HomeRow row) =>
+      row.rowType == HomeRowType.continuePlaylists &&
+      !row.isLoading &&
+      row.items.isEmpty;
+
+  /// This account's saved playlist sessions, made on first use.
+  ContinuePlaylists? _continuePlaylists;
+
+  /// Cards Home shows before View All.
+  static const continuePlaylistsShown = 20;
+
+  /// The sessions behind the Continue Playlists row, most recent first.
+  List<ContinuePlaylistEntry> get continuePlaylistEntries =>
+      _continuePlaylists?.entries ?? const [];
+
+  ContinuePlaylists _sessionsModel() =>
+      _continuePlaylists ??= ContinuePlaylists(
+        resolveLimit: continuePlaylistsShown,
+        client: _client,
+      )..addListener(_onSessionsChanged);
+
+  HomeRow _continuePlaylistsRow() {
+    final entries = continuePlaylistEntries;
+    return HomeRow(
+      id: 'continuePlaylists',
+      title: currentAppLocalizations().continuePlaylists,
+      rowType: HomeRowType.continuePlaylists,
+      totalCount: entries.length,
+      items: [
+        for (final entry in entries.take(continuePlaylistsShown))
+          AggregatedItem(
+            id: 'playlist-session:${entry.key.playlist}',
+            serverId: entry.key.server,
+            rawData: {'Name': entry.name},
+          ),
+      ],
+    );
+  }
+
+  /// A session was saved, finished or dismissed: the row follows in place,
+  /// once the section has loaded.
+  void _onSessionsChanged() {
+    final at = _rows.indexWhere(
+      (r) => r.rowType == HomeRowType.continuePlaylists && !r.isLoading,
+    );
+    if (at < 0) return;
+    _rows = List.of(_rows)..[at] = _continuePlaylistsRow();
+    notifyListeners();
+  }
 
   static bool _isFavoriteSectionType(HomeSectionType type) {
     return switch (type) {
@@ -627,7 +692,11 @@ class HomeViewModel extends ChangeNotifier {
         final loadedRows = sectionRows
             .map((r) => r.copyWith(items: filterEmptyElements(r.items)))
             .where(
-              (r) => r.items.isNotEmpty || r.rowType == HomeRowType.liveTv,
+              (r) =>
+                  r.items.isNotEmpty ||
+                  r.rowType == HomeRowType.liveTv ||
+                  // Kept while empty so a new session appears in its place.
+                  r.rowType == HomeRowType.continuePlaylists,
             )
             .map((freshRow) {
               final existing = _rows.firstWhereOrNull(
@@ -887,6 +956,8 @@ class HomeViewModel extends ChangeNotifier {
         return row.id == cfg.type.serializedName;
       case HomeSectionType.resume:
         return row.rowType == HomeRowType.resume;
+      case HomeSectionType.continuePlaylists:
+        return row.rowType == HomeRowType.continuePlaylists;
       case HomeSectionType.resumeAudio:
         return row.rowType == HomeRowType.resumeAudio;
       case HomeSectionType.nextUp:
@@ -1424,6 +1495,8 @@ class HomeViewModel extends ChangeNotifier {
         return const {'resumeAudio'};
       case HomeSectionType.resumeBook:
         return const {'resumeBook'};
+      case HomeSectionType.continuePlaylists:
+        return const {'continuePlaylists'};
       case HomeSectionType.nextUp:
         return const {'nextUp'};
       case HomeSectionType.liveTv:
@@ -1620,6 +1693,10 @@ class HomeViewModel extends ChangeNotifier {
             ? await _multiServerRepo.getAggregatedResume()
             : await _dataSource.loadResume(_serverId);
         return [row.copyWith(items: _prefs.filterContinueWatching(row.items))];
+      case HomeSectionType.continuePlaylists:
+        final sessions = _sessionsModel();
+        await sessions.refresh();
+        return [_continuePlaylistsRow()];
       case HomeSectionType.resumeAudio:
         final row = _multiServerEnabled
             ? await _multiServerRepo.getAggregatedResumeAudio()
@@ -2209,6 +2286,13 @@ class HomeViewModel extends ChangeNotifier {
           id: 'resume',
           title: l10n.continueWatching,
           rowType: HomeRowType.resume,
+          isLoading: true,
+        );
+      case HomeSectionType.continuePlaylists:
+        return HomeRow(
+          id: 'continuePlaylists',
+          title: l10n.continuePlaylists,
+          rowType: HomeRowType.continuePlaylists,
           isLoading: true,
         );
       case HomeSectionType.resumeAudio:
@@ -3740,6 +3824,9 @@ class HomeViewModel extends ChangeNotifier {
   @override
   void dispose() {
     _watchingNowTimer?.cancel();
+    _continuePlaylists
+      ?..removeListener(_onSessionsChanged)
+      ..dispose();
     super.dispose();
   }
 

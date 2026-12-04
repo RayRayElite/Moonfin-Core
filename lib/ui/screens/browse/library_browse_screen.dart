@@ -32,7 +32,7 @@ import '../../../util/focus/grid_section_target.dart';
 import '../../../util/platform_detection.dart';
 import '../../../util/wheel_scroll_controller.dart';
 import '../../navigation/destinations.dart';
-import '../../navigation/saved_playlist_playback.dart';
+import '../../navigation/continue_playlists.dart';
 import '../../navigation/route_lifecycle_observer.dart';
 import '../../widgets/alphabet_scrub_rail.dart';
 import '../../widgets/bottom_nav/bottom_navbar.dart';
@@ -231,6 +231,10 @@ class _LibraryBrowseScreenState extends State<LibraryBrowseScreen>
   ModalRoute<dynamic>? _observedRoute;
 
   final _allLetterFocusNode = FocusNode(debugLabel: 'alpha_all_letter');
+  final _continuePlaylistsKey = GlobalKey<ContinuePlaylistsSectionState>();
+  final _continuePlaylistsFocusNode = FocusNode(
+    debugLabel: 'library_continue_playlists',
+  );
   final _gridAreaFocusNode = FocusNode(
     debugLabel: 'library_grid_area',
     canRequestFocus: false,
@@ -275,6 +279,7 @@ class _LibraryBrowseScreenState extends State<LibraryBrowseScreen>
     InlineBackInterceptor.remove(_backToAlphabet);
     _allLetterFocusNode.dispose();
     _gridAreaFocusNode.dispose();
+    _continuePlaylistsFocusNode.dispose();
     _backdropDebounce?.cancel();
     _backgroundSub?.cancel();
     _scrollController.dispose();
@@ -1132,7 +1137,7 @@ class _LibraryBrowseScreenState extends State<LibraryBrowseScreen>
     final buttonBottom = _usesDockedBar
         ? _dockedBarInset(context) + 12
         : 24 + padding.bottom;
-    return Stack(
+    final grid = Stack(
       clipBehavior: Clip.none,
       children: [
         Positioned.fill(
@@ -1152,6 +1157,23 @@ class _LibraryBrowseScreenState extends State<LibraryBrowseScreen>
               onLetter: (letter) => _jumpToLetter(letter, scrubbing: true),
             ),
           ),
+      ],
+    );
+    if (!_vm.isPlaylistBrowse) return grid;
+    // Sessions to pick up again sit above the playlists themselves.
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        ContinuePlaylistsSection(
+          key: _continuePlaylistsKey,
+          focusNode: _continuePlaylistsFocusNode,
+          horizontalPadding: _isCompact(context) ? 16.0 : _horizontalPadding,
+          focusColor: Color(_prefs.get(UserPreferences.focusColor).colorValue),
+          cardWidth: _isCompact(context) ? 120 : 150,
+          onUp: _focusAboveSessions,
+          onDown: _focusDockedGrid,
+        ),
+        Expanded(child: grid),
       ],
     );
   }
@@ -1279,19 +1301,7 @@ class _LibraryBrowseScreenState extends State<LibraryBrowseScreen>
                 ),
               ),
             ),
-          if (_vm.isPlaylistBrowse)
-            Column(children: [
-              Align(
-                alignment: AlignmentDirectional.centerEnd,
-                child: TextButton.icon(
-                  icon: const Icon(Icons.history),
-                  label: Text(AppLocalizations.of(context).resume),
-                  onPressed: () => showSavedPlaylistPlayback(context),
-                ),
-              ),
-              Expanded(child: content),
-            ])
-          else content,
+          content,
           if (showDockedBar)
             Positioned(
               left: kDockedBarMargin + padding.left,
@@ -1819,6 +1829,15 @@ class _LibraryBrowseScreenState extends State<LibraryBrowseScreen>
   /// top row, and the header button covers a page that shows no bar. Nothing
   /// sits above the grid in Docked, so the panel takes it there.
   void _focusAboveGrid() {
+    if (_continuePlaylistsKey.currentState?.hasEntries ?? false) {
+      _continuePlaylistsFocusNode.requestFocus();
+    } else {
+      _focusAboveSessions();
+    }
+  }
+
+  /// What sits above the grid, or above Continue Playlists when it shows.
+  void _focusAboveSessions() {
     if (_usesDockedPanel) {
       _focusDockedPanel();
     } else if (_alphabetBarShown) {

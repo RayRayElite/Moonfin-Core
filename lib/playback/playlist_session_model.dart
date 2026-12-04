@@ -201,3 +201,78 @@ class PlaylistSession {
     }
   }
 }
+
+/// What a Continue Playlists card shows of a saved session, stored beside its
+/// checkpoint so listing sessions never decodes a whole queue.
+class PlaylistSessionSummary {
+  const PlaylistSessionSummary({
+    required this.playlistName,
+    required this.currentItemId,
+    required this.position,
+    required this.total,
+    required this.positionMs,
+    required this.shuffled,
+    required this.repeat,
+  });
+
+  /// [position] counts from one through the saved active order, so it says
+  /// where the session is, not how much of it has been watched.
+  factory PlaylistSessionSummary.of(PlaylistSession session) =>
+      PlaylistSessionSummary(
+        playlistName: session.playlistName,
+        currentItemId: session.itemIds[session.currentOccurrence],
+        position: session.activeOrder.indexOf(session.currentOccurrence) + 1,
+        total: session.itemIds.length,
+        positionMs: session.positionMs,
+        shuffled: session.shuffled,
+        repeat: session.repeat,
+      );
+
+  final String? playlistName;
+  final String currentItemId;
+  final int position;
+  final int total;
+  final int positionMs;
+  final bool shuffled;
+  final String repeat;
+
+  String encode() => jsonEncode({
+    'name': playlistName,
+    'item': currentItemId,
+    'position': position,
+    'total': total,
+    'positionMs': positionMs,
+    'shuffled': shuffled,
+    'repeat': repeat,
+  });
+
+  /// Null for anything this version did not write, so the caller can read
+  /// the checkpoint itself instead.
+  static PlaylistSessionSummary? decode(String? raw) {
+    if (raw == null) return null;
+    try {
+      final map = jsonDecode(raw) as Map<String, dynamic>;
+      final summary = PlaylistSessionSummary(
+        playlistName: map['name'] as String?,
+        currentItemId: map['item'] as String,
+        position: map['position'] as int,
+        total: map['total'] as int,
+        positionMs: map['positionMs'] as int,
+        shuffled: map['shuffled'] as bool,
+        repeat: map['repeat'] as String,
+      );
+      final valid =
+          PlaylistSession.validId(summary.currentItemId) &&
+          summary.total > 0 &&
+          summary.position >= 1 &&
+          summary.position <= summary.total &&
+          summary.positionMs >= 0 &&
+          const {'none', 'one', 'all'}.contains(summary.repeat);
+      return valid ? summary : null;
+    } on FormatException {
+      return null;
+    } on TypeError {
+      return null;
+    }
+  }
+}

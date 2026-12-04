@@ -579,7 +579,7 @@ class _DownloadsHomeState extends ConsumerState<DownloadsHome> {
       actions: [
         SavedMediaAction(
           icon: Icons.history,
-          label: '${l10n.playlists} · ${l10n.resume}',
+          label: l10n.continuePlaylists,
           onSelect: () => showSavedPlaylistPlayback(context),
         ),
         SavedMediaAction(

@@ -3,6 +3,14 @@ import 'package:drift/drift.dart';
 
 import 'playlist_session_model.dart';
 
+/// One saved session as listed for Continue Playlists. [summary] is null
+/// when the session cannot be read.
+typedef PlaylistSessionListing = ({
+  PlaylistSessionKey key,
+  DateTime updatedAt,
+  PlaylistSessionSummary? summary,
+});
+
 class _Superseded implements Exception {
   const _Superseded();
 }
@@ -37,19 +45,22 @@ class PlaylistSessionLease {
 /// Transactional local checkpoint store. An executor is explicitly supplied
 /// by the platform: no production location is assumed by this foundation.
 class PlaylistSessionStore extends GeneratedDatabase {
-  PlaylistSessionStore(super.executor);
+  PlaylistSessionStore(super.executor, {DateTime Function()? clock})
+    : _clock = clock ?? DateTime.now;
+
+  final DateTime Function() _clock;
 
   static const maxSessions = 256;
   static const maxTotalBytes = 64 * 1024 * 1024;
 
-  /// Bumped after a session is created or removed, so a page can show
-  /// whether its playlist has one.
+  /// Bumped after a session is created, saved or removed, so a page can show
+  /// whether its playlist has one and what it was last playing.
   final ValueNotifier<int> changes = ValueNotifier(0);
 
   void _changed() => changes.value++;
 
   @override
-  int get schemaVersion => 1;
+  int get schemaVersion => 2;
   @override
   Iterable<TableInfo<Table, Object?>> get allTables => const [];
   @override
@@ -68,7 +79,9 @@ class PlaylistSessionStore extends GeneratedDatabase {
       server_id TEXT NOT NULL, user_id TEXT NOT NULL, playlist_id TEXT NOT NULL,
       generation INTEGER NOT NULL, sequence INTEGER NOT NULL,
       payload TEXT NOT NULL, payload_bytes INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL DEFAULT 0, summary TEXT,
       PRIMARY KEY (server_id, user_id, playlist_id))''');
+      await _addSummaryColumns();
       for (final event in ['INSERT', 'UPDATE OF payload']) {
         await customStatement(
           '''CREATE TRIGGER IF NOT EXISTS playlist_limit_${event.split(' ').first}
@@ -79,7 +92,36 @@ class PlaylistSessionStore extends GeneratedDatabase {
         );
       }
     },
+    onUpgrade: (_, from, _) async {
+      if (from < 2) await _addSummaryColumns();
+    },
   );
+
+  /// Version 2 keeps when each session was last saved and what its card
+  /// shows. Sessions saved before then have neither until their next save.
+  /// Also run on create, in case an interrupted first start left the table
+  /// without them.
+  Future<void> _addSummaryColumns() async {
+    final columns = {
+      for (final row in await customSelect(
+        'PRAGMA table_info(playlist_checkpoints)',
+      ).get())
+        row.read<String>('name'),
+    };
+    if (!columns.contains('updated_at')) {
+      await customStatement(
+        'ALTER TABLE playlist_checkpoints '
+        'ADD COLUMN updated_at INTEGER NOT NULL DEFAULT 0',
+      );
+    }
+    if (!columns.contains('summary')) {
+      await customStatement(
+        'ALTER TABLE playlist_checkpoints ADD COLUMN summary TEXT',
+      );
+    }
+  }
+
+  int get _now => _clock().millisecondsSinceEpoch;
 
   void _checkKey(String server, String user, String playlist) {
     if (![server, user, playlist].every(PlaylistSession.validId)) {
@@ -102,6 +144,7 @@ class PlaylistSessionStore extends GeneratedDatabase {
   }) async {
     final key = session.key;
     final payload = session.encode();
+    final summary = PlaylistSessionSummary.of(session).encode();
     try {
       final lease = await _ownedTransaction(isCurrent, () async {
         if (!isCurrent()) return null;
@@ -112,12 +155,23 @@ class PlaylistSessionStore extends GeneratedDatabase {
         final generation = row.read<int>('value');
         await customStatement(
           '''INSERT INTO playlist_checkpoints
-        (server_id,user_id,playlist_id,generation,sequence,payload,payload_bytes)
-        VALUES (?,?,?,?,0,?,length(CAST(? AS BLOB)))
+        (server_id,user_id,playlist_id,generation,sequence,payload,payload_bytes,
+        updated_at,summary)
+        VALUES (?,?,?,?,0,?,length(CAST(? AS BLOB)),?,?)
         ON CONFLICT(server_id,user_id,playlist_id) DO UPDATE SET
         generation=excluded.generation, sequence=0,
-        payload=excluded.payload, payload_bytes=excluded.payload_bytes''',
-          [key.server, key.user, key.playlist, generation, payload, payload],
+        payload=excluded.payload, payload_bytes=excluded.payload_bytes,
+        updated_at=excluded.updated_at, summary=excluded.summary''',
+          [
+            key.server,
+            key.user,
+            key.playlist,
+            generation,
+            payload,
+            payload,
+            _now,
+            summary,
+          ],
         );
         return PlaylistSessionLease._(
           key.server,
@@ -146,14 +200,18 @@ class PlaylistSessionStore extends GeneratedDatabase {
       throw ArgumentError('Checkpoint key or sequence does not match lease');
     }
     final payload = session.encode();
+    final summary = PlaylistSessionSummary.of(session).encode();
     Future<int> write() => customUpdate(
       '''UPDATE playlist_checkpoints
-      SET payload=?, payload_bytes=length(CAST(? AS BLOB)), sequence=?
+      SET payload=?, payload_bytes=length(CAST(? AS BLOB)), sequence=?,
+      updated_at=?, summary=?
       WHERE server_id=? AND user_id=? AND playlist_id=? AND generation=? AND sequence<?''',
       variables: [
         Variable.withString(payload),
         Variable.withString(payload),
         Variable.withInt(sequence),
+        Variable.withInt(_now),
+        Variable.withString(summary),
         Variable.withString(lease.serverId),
         Variable.withString(lease.userId),
         Variable.withString(lease.playlistId),
@@ -161,15 +219,21 @@ class PlaylistSessionStore extends GeneratedDatabase {
         Variable.withInt(sequence),
       ],
     );
-    if (isCurrent == null) return await write() == 1;
-    try {
-      return await _ownedTransaction(isCurrent, () async {
-        if (!isCurrent()) return false;
-        return await write() == 1;
-      });
-    } on _Superseded {
-      return false;
+    bool saved;
+    if (isCurrent == null) {
+      saved = await write() == 1;
+    } else {
+      try {
+        saved = await _ownedTransaction(isCurrent, () async {
+          if (!isCurrent()) return false;
+          return await write() == 1;
+        });
+      } on _Superseded {
+        saved = false;
+      }
     }
+    if (saved) _changed();
+    return saved;
   }
 
   Future<bool> remove(PlaylistSessionLease lease, int sequence) async {
@@ -212,6 +276,84 @@ class PlaylistSessionStore extends GeneratedDatabase {
     ).get();
     return [for (final row in rows)
       (server: server, user: user, playlist: row.read<String>('playlist_id'))];
+  }
+
+  /// Whether [playlist] has a saved session, without reading its queue.
+  Future<bool> contains(String server, String user, String playlist) async {
+    _checkKey(server, user, playlist);
+    final row = await customSelect(
+      '''SELECT 1 FROM playlist_checkpoints
+      WHERE server_id=? AND user_id=? AND playlist_id=?''',
+      variables: [
+        Variable.withString(server),
+        Variable.withString(user),
+        Variable.withString(playlist),
+      ],
+    ).getSingleOrNull();
+    return row != null;
+  }
+
+  /// Checkpoints found unreadable, by key and lease generation, so a listing
+  /// does not decode them again until they are replaced.
+  final Set<String> _unreadable = {};
+
+  /// This account's sessions, most recently played first. A session saved
+  /// before summaries existed is read once here and its summary stored, so
+  /// its queue is not decoded again; one that cannot be read comes back with
+  /// a null summary so it can still be dismissed.
+  Future<List<PlaylistSessionListing>> summariesFor(
+    String server,
+    String user,
+  ) async {
+    final rows = await customSelect(
+      '''SELECT playlist_id, generation, updated_at, summary
+      FROM playlist_checkpoints
+      WHERE server_id=? AND user_id=?
+      ORDER BY updated_at DESC, playlist_id''',
+      variables: [Variable.withString(server), Variable.withString(user)],
+    ).get();
+    final listings = <PlaylistSessionListing>[];
+    for (final row in rows) {
+      final playlist = row.read<String>('playlist_id');
+      var summary = PlaylistSessionSummary.decode(
+        row.readNullable<String>('summary'),
+      );
+      final unreadable =
+          '$server $user $playlist '
+          '${row.read<int>('generation')}';
+      if (summary == null && !_unreadable.contains(unreadable)) {
+        try {
+          final saved = await load(server, user, playlist);
+          // Removed since the list was read.
+          if (saved == null) continue;
+          summary = PlaylistSessionSummary.of(saved);
+          // Only fills a missing summary: a save in between already wrote
+          // a newer one. The payload, lease and sequence are untouched.
+          await customUpdate(
+            '''UPDATE playlist_checkpoints SET summary=?
+            WHERE server_id=? AND user_id=? AND playlist_id=?
+            AND generation=? AND summary IS NULL''',
+            variables: [
+              Variable.withString(summary.encode()),
+              Variable.withString(server),
+              Variable.withString(user),
+              Variable.withString(playlist),
+              Variable.withInt(row.read<int>('generation')),
+            ],
+          );
+        } on FormatException {
+          _unreadable.add(unreadable);
+        }
+      }
+      listings.add((
+        key: (server: server, user: user, playlist: playlist),
+        updatedAt: DateTime.fromMillisecondsSinceEpoch(
+          row.read<int>('updated_at'),
+        ),
+        summary: summary,
+      ));
+    }
+    return listings;
   }
 
   Future<PlaylistSession?> load(

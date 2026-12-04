@@ -74,6 +74,7 @@ class _HomeRowsImageTypeScreenState extends State<HomeRowsImageTypeScreen> {
         HomeSectionType.resume => l10n.continueWatching,
         HomeSectionType.resumeAudio => l10n.resumeAudio,
         HomeSectionType.resumeBook => l10n.resumeBooks,
+        HomeSectionType.continuePlaylists => l10n.continuePlaylists,
         HomeSectionType.activeRecordings => l10n.activeRecordings,
         HomeSectionType.nextUp => l10n.nextUp,
         HomeSectionType.playlists => l10n.playlists,
@@ -199,6 +200,8 @@ class _HomeRowsImageTypeScreenState extends State<HomeRowsImageTypeScreen> {
                   c.type != HomeSectionType.none &&
                   c.type != HomeSectionType.mediaBar &&
                   c.type != HomeSectionType.resumeAudio &&
+                  // Its cards always show square playlist artwork.
+                  c.type != HomeSectionType.continuePlaylists &&
                   c.type != HomeSectionType.libraryButtons &&
                   c.type != HomeSectionType.mdblistWatchingNow &&
                   (liveTvOnAnyServer ||

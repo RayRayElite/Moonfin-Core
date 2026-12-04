@@ -70,7 +70,9 @@ import '../../../util/server_url.dart';
 import '../../../util/trace.dart';
 import '../../../util/wheel_scroll_controller.dart';
 import '../../navigation/app_router.dart';
+import '../../navigation/continue_playlists.dart';
 import '../../navigation/destinations.dart';
+import '../../navigation/saved_playlist_playback.dart';
 import '../../../data/models/media_bar_state.dart';
 import '../../../data/viewmodels/media_bar_view_model.dart';
 import '../../widgets/grid_button_card.dart';
@@ -3239,7 +3241,9 @@ class _ContentRowsState extends State<_ContentRows>
     final platformScale = homeRowPlatformScale(desktopScale);
 
     double childHeight = 0.0;
-    if (row.isLoading) {
+    if (row.rowType == HomeRowType.continuePlaylists) {
+      childHeight = _continuePlaylistsRowHeight(posterSize, prefs);
+    } else if (row.isLoading) {
       if (row.rowType == HomeRowType.liveTv ||
           row.rowType == HomeRowType.watchParties ||
           row.rowType == HomeRowType.libraryTilesSmall) {
@@ -4424,6 +4428,11 @@ class _ContentRowsState extends State<_ContentRows>
         _gameRowHeight(posterSize, prefs),
         metadataScale: metadataScale,
       );
+    } else if (row.rowType == HomeRowType.continuePlaylists) {
+      return _libraryRowExtent(
+        _continuePlaylistsRowHeight(posterSize, prefs),
+        metadataScale: metadataScale,
+      );
     } else if (row.rowType == HomeRowType.liveTv ||
         row.rowType == HomeRowType.watchParties ||
         row.rowType == HomeRowType.libraryTilesSmall) {
@@ -5291,6 +5300,16 @@ class _ContentRowsState extends State<_ContentRows>
                         isLoading: true,
                         children: const [],
                       );
+                    } else if (row.rowType ==
+                        HomeRowType.continuePlaylists) {
+                      rowChild = _buildContinuePlaylistsRow(
+                        row,
+                        focusColor,
+                        cardExpansion,
+                        posterSize: posterSize,
+                        rowIndex: rowIndex,
+                        rows: rows,
+                      );
                     } else if (row.rowType == HomeRowType.watchParties) {
                       rowChild = _buildWatchPartiesRow(
                         row,
@@ -5723,6 +5742,106 @@ class _ContentRowsState extends State<_ContentRows>
                 ),
               ],
             ),
+    );
+  }
+
+  /// Square playlist cards with three lines of text under them.
+  double _continuePlaylistsRowHeight(PosterSize posterSize, UserPreferences prefs) {
+    final side = _squarePosterSide(posterSize);
+    // Plus the 5 above and below the cards that the row's padding takes.
+    return ContinuePlaylistCard.layoutHeight(context, side) +
+        _focusHeadroom(side, prefs.get(UserPreferences.cardFocusExpansion)) +
+        10;
+  }
+
+  /// Saved playlist sessions, most recently played first. Choosing a card
+  /// resumes it; holding Select, a long press, right click or the menu key
+  /// offers Resume, Restart, View Playlist and Dismiss. Past the cards Home
+  /// shows, See All lists every session.
+  Widget _buildContinuePlaylistsRow(
+    HomeRow row,
+    Color focusColor,
+    bool cardExpansion, {
+    required PosterSize posterSize,
+    required int rowIndex,
+    required List<HomeRow> rows,
+  }) {
+    final l10n = AppLocalizations.of(context);
+    final side = _squarePosterSide(posterSize);
+    final headroom = _focusHeadroom(side, cardExpansion);
+    final rowHeight = _continuePlaylistsRowHeight(posterSize, widget.prefs);
+    final all = widget.viewModel.continuePlaylistEntries;
+    final shown = all.take(HomeViewModel.continuePlaylistsShown).toList();
+    // Null is the See All card.
+    final cards = <ContinuePlaylistEntry?>[
+      ...shown,
+      if (all.length > shown.length) null,
+    ];
+
+    void open(ContinuePlaylistEntry? entry) => unawaited(
+      entry == null
+          ? showSavedPlaylistPlayback(context)
+          : openContinuePlaylist(context, entry),
+    );
+
+    void options(ContinuePlaylistEntry? entry) {
+      if (entry != null) {
+        unawaited(showContinuePlaylistEntryActions(context, entry));
+      }
+    }
+
+    return _buildTitledRow(
+      key: _rowContainerKey(rowIndex),
+      title: l10n.continuePlaylists,
+      rowIndex: rowIndex,
+      hasItems: cards.isNotEmpty,
+      height: rowHeight,
+      child: LockedFocusRow<ContinuePlaylistEntry?>(
+        key: _rowKey(rowIndex),
+        items: cards,
+        itemKey: (entry, _) => entry?.key.playlist ?? '\u0000see-all',
+        hubKey: _hubKeyForRow(row),
+        controller: _rowHorizontalController(rowIndex),
+        height: rowHeight,
+        itemExtent: side,
+        itemSpacing: _rowItemSpacing(side, cardExpansion),
+        leadingPadding: _isHomeRowsStyleV2() ? _kHomeRowLabelInset : 0,
+        clipBehavior: cardExpansion ? Clip.none : Clip.hardEdge,
+        padding: EdgeInsets.fromLTRB(_kHomeRowLabelInset, 5 + headroom, 20, 5),
+        onIndexChanged: (_, _) => _onHomeRowTileFocused(null),
+        onFocusChange: (has) => _onRowFocusTracked(rowIndex, has),
+        onVerticalNavigation: (isUp) => _onRowVerticalNavigation(
+          rowIndex: rowIndex,
+          rows: rows,
+          isUp: isUp,
+        ),
+        onLeftEdge: _onRowLeftEdge,
+        onTap: (_, entry) => open(entry),
+        onLongPress: (_, entry) => options(entry),
+        itemBuilder: (ctx, entry, idx, isFocused) => Align(
+          alignment: Alignment.bottomCenter,
+          child: entry == null
+              ? MediaCard(
+                  title: l10n.seeAll,
+                  itemType: 'Playlist',
+                  width: side,
+                  aspectRatio: 1,
+                  focusColor: focusColor,
+                  cardFocusExpansion: cardExpansion,
+                  externalIsFocused: isFocused,
+                  onTap: () => open(null),
+                )
+              : ContinuePlaylistCard(
+                  entry: entry,
+                  width: side,
+                  focused: isFocused,
+                  focusColor: focusColor,
+                  cardFocusExpansion: cardExpansion,
+                  onTap: () => open(entry),
+                  onLongPress: () => options(entry),
+                ),
+        ),
+      ),
     );
   }
 
@@ -7408,6 +7527,7 @@ class _ContentRowsState extends State<_ContentRows>
         row.items.isNotEmpty &&
         row.rowType != HomeRowType.liveTv &&
         row.rowType != HomeRowType.watchParties &&
+        row.rowType != HomeRowType.continuePlaylists &&
         row.rowType != HomeRowType.libraryTilesSmall &&
         !isGameHomeRow(row);
 

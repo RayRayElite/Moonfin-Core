@@ -332,8 +332,9 @@ void main() {
   ) async {
     await pump(tester, InterfaceLayout.phone);
     final before = enabledOrder();
+    // Continue Playlists is the tile right below the merged pair.
     final mergedTileHeight =
-        top(tester, 'Recently Added Media') - top(tester, 'Continue Watching');
+        top(tester, 'Continue Playlists') - top(tester, 'Continue Watching');
 
     await dragDown(
       tester,
@@ -342,7 +343,7 @@ void main() {
       hold: longPress,
     );
 
-    expect(enabledOrder(), [before[1], before[2], before[0], before[3]]);
+    expect(enabledOrder(), [before[1], before[2], before[0], ...before.skip(3)]);
   });
 
   testWidgets('a row ticked after a drag still lands at the bottom', (

@@ -1,0 +1,708 @@
+import 'dart:async';
+
+import 'package:dio/dio.dart';
+import 'package:flutter/material.dart';
+import 'package:get_it/get_it.dart';
+import 'package:go_router/go_router.dart';
+import 'package:playback_core/playback_core.dart';
+import 'package:server_core/server_core.dart';
+
+import '../../data/models/aggregated_item.dart';
+import '../../data/offline/connectivity_aware_media_server_client.dart';
+import '../../data/services/connectivity_service.dart';
+import '../../l10n/app_localizations.dart';
+import '../../playback/playlist_session_model.dart';
+import '../../playback/playlist_session_playback.dart';
+import '../../playback/playlist_session_store.dart';
+import '../widgets/focus/locked_focus_row.dart';
+import '../widgets/media_card.dart';
+import 'destinations.dart';
+import 'saved_playlist_playback.dart';
+
+/// One saved playlist session as a Continue Playlists card shows it.
+class ContinuePlaylistEntry {
+  const ContinuePlaylistEntry({
+    required this.key,
+    required this.updatedAt,
+    required this.summary,
+    this.playlist,
+    this.current,
+    this.sourceUnavailable = false,
+    this.offline = false,
+  });
+
+  final PlaylistSessionKey key;
+  final DateTime updatedAt;
+
+  /// Null when the session cannot be read; it can only be dismissed.
+  final PlaylistSessionSummary? summary;
+
+  /// The playlist and the saved movie or episode, when the server (or the
+  /// downloads, offline) could describe them.
+  final AggregatedItem? playlist;
+  final AggregatedItem? current;
+
+  /// The server answered that the playlist no longer exists.
+  final bool sourceUnavailable;
+
+  /// The server could not be reached when this was read.
+  final bool offline;
+
+  bool get readable => summary != null;
+
+  String get name {
+    final saved = summary?.playlistName;
+    if (saved != null && saved.trim().isNotEmpty) return saved;
+    final live = playlist?.name;
+    return live != null && live.isNotEmpty ? live : key.playlist;
+  }
+
+  PlaylistQueueOrigin get origin => PlaylistQueueOrigin(
+    serverId: key.server,
+    userId: key.user,
+    playlistId: key.playlist,
+    name: summary?.playlistName ?? playlist?.name,
+  );
+
+  /// The saved movie or episode's own title; an episode leads with its show.
+  String? get currentTitle {
+    final item = current;
+    if (item == null || item.name.isEmpty) return null;
+    final series = item.seriesName;
+    return item.type == 'Episode' && series != null && series.isNotEmpty
+        ? '$series · ${item.name}'
+        : item.name;
+  }
+
+  /// How far into the current movie or episode the session is, from 0 to 1,
+  /// or null without a reliable duration. Never the share of the playlist.
+  double? get progress {
+    final runtime = current?.runtime;
+    final position = summary?.positionMs;
+    if (runtime == null || position == null || runtime.inMilliseconds <= 0) {
+      return null;
+    }
+    return (position / runtime.inMilliseconds).clamp(0.0, 1.0);
+  }
+
+  Duration? get remaining {
+    final runtime = current?.runtime;
+    final position = summary?.positionMs;
+    if (runtime == null || position == null || runtime.inMilliseconds <= 0) {
+      return null;
+    }
+    final left = runtime - Duration(milliseconds: position);
+    return left.isNegative ? Duration.zero : left;
+  }
+}
+
+/// The signed-in account's saved playlist sessions, most recently played
+/// first, kept current as sessions are saved, completed or dismissed.
+///
+/// Only the first [resolveLimit] are described from the server, in one
+/// batched request, and never by reading their queues; the rest are counted
+/// for View All.
+class ContinuePlaylists extends ChangeNotifier {
+  ContinuePlaylists({this.resolveLimit = 20, MediaServerClient? client}) {
+    final di = GetIt.instance;
+    if (!di.isRegistered<PlaylistSessionPlayback>()) return;
+    final active =
+        client ??
+        (di.isRegistered<MediaServerClient>() ? di<MediaServerClient>() : null);
+    final user = active?.userId;
+    if (active == null || user == null) return;
+    final sessions = di<PlaylistSessionPlayback>();
+    _sessions = sessions;
+    _active = active;
+    _server = sessions.factory.serverIdOf(active);
+    _user = user;
+    sessions.checkpoints.store.changes.addListener(_onChanged);
+    if (di.isRegistered<ConnectivityService>()) {
+      _connectivity = di<ConnectivityService>()..addListener(_onConnectivity);
+      _wasOffline = shouldUseOfflineCatalog();
+    }
+  }
+
+  final int resolveLimit;
+  PlaylistSessionPlayback? _sessions;
+  MediaServerClient? _active;
+  late final String _server;
+  late final String _user;
+  ConnectivityService? _connectivity;
+  bool _wasOffline = false;
+
+  List<ContinuePlaylistEntry> _entries = const [];
+  bool _loaded = false;
+  bool _disposed = false;
+  bool _reading = false;
+  bool _again = false;
+
+  /// Looked-up items by id; null once the server said it has no such item.
+  final Map<String, AggregatedItem?> _items = {};
+
+  /// Playlists confirmed gone, or confirmed present.
+  final Map<String, bool> _gone = {};
+
+  /// Every saved session of this account, the ones past [resolveLimit]
+  /// included.
+  List<ContinuePlaylistEntry> get entries => _entries;
+
+  /// Whether the first read has finished.
+  bool get loaded => _loaded;
+
+  /// Still the account and server this was made for.
+  bool get scoped {
+    final sessions = _sessions;
+    final active = _active;
+    if (sessions == null || active == null) return false;
+    final di = GetIt.instance;
+    return di.isRegistered<MediaServerClient>() &&
+        identical(di<MediaServerClient>(), active) &&
+        sessions.factory.getClientIfExists(_server)?.userId == _user;
+  }
+
+  void _onChanged() => unawaited(refresh());
+
+  void _onConnectivity() {
+    final offline = shouldUseOfflineCatalog();
+    if (offline == _wasOffline) return;
+    _wasOffline = offline;
+    // What could be described changes with the connection.
+    _items.clear();
+    unawaited(refresh());
+  }
+
+  /// Reads the sessions again; [force] also forgets what the server said
+  /// about their items.
+  Future<void> refresh({bool force = false}) async {
+    if (force) {
+      _items.clear();
+      _gone.clear();
+    }
+    if (_reading) {
+      _again = true;
+      return;
+    }
+    _reading = true;
+    try {
+      do {
+        _again = false;
+        await _read();
+      } while (_again && !_disposed);
+    } finally {
+      _reading = false;
+    }
+  }
+
+  Future<void> _read() async {
+    final sessions = _sessions;
+    if (sessions == null || _disposed) return;
+    if (!scoped) {
+      // The account this was made for is gone for good: stop following it.
+      _publish(const []);
+      _release();
+      return;
+    }
+    List<PlaylistSessionListing> listed;
+    try {
+      listed = await sessions.checkpoints.store.summariesFor(_server, _user);
+    } catch (_) {
+      // A passing read failure keeps what was shown.
+      if (!_loaded) _publish(const []);
+      return;
+    }
+    if (_disposed || !scoped) return;
+    final offline = shouldUseOfflineCatalog();
+    final head = listed.take(resolveLimit).toList();
+    // Show what is stored at once; descriptions follow.
+    _publish([for (final entry in listed) _entry(entry, offline)]);
+    await _describe(head, offline);
+    if (_disposed || !scoped) return;
+    _publish([for (final entry in listed) _entry(entry, offline)]);
+  }
+
+  ContinuePlaylistEntry _entry(PlaylistSessionListing listed, bool offline) {
+    final summary = listed.summary;
+    return ContinuePlaylistEntry(
+      key: listed.key,
+      updatedAt: listed.updatedAt,
+      summary: summary,
+      playlist: _items[listed.key.playlist],
+      current: summary == null ? null : _items[summary.currentItemId],
+      sourceUnavailable: _gone[listed.key.playlist] ?? false,
+      offline: offline,
+    );
+  }
+
+  void _publish(List<ContinuePlaylistEntry> entries) {
+    if (_disposed) return;
+    // Saves arrive every few seconds during playback; only a change in what
+    // a card shows is worth a rebuild.
+    if (_loaded && _sameEntries(_entries, entries)) return;
+    _entries = entries;
+    _loaded = true;
+    notifyListeners();
+  }
+
+  static bool _sameEntries(
+    List<ContinuePlaylistEntry> a,
+    List<ContinuePlaylistEntry> b,
+  ) {
+    if (a.length != b.length) return false;
+    for (var i = 0; i < a.length; i++) {
+      final x = a[i];
+      final y = b[i];
+      final sx = x.summary;
+      final sy = y.summary;
+      if (x.key != y.key ||
+          x.updatedAt != y.updatedAt ||
+          !identical(x.playlist, y.playlist) ||
+          !identical(x.current, y.current) ||
+          x.sourceUnavailable != y.sourceUnavailable ||
+          x.offline != y.offline ||
+          (sx == null) != (sy == null)) {
+        return false;
+      }
+      if (sx != null && sy != null && sx.encode() != sy.encode()) return false;
+    }
+    return true;
+  }
+
+  void _release() {
+    _sessions?.checkpoints.store.changes.removeListener(_onChanged);
+    _connectivity?.removeListener(_onConnectivity);
+    _connectivity = null;
+  }
+
+  static bool _notFound(DioException error) =>
+      error.response?.statusCode == 404 || error.response?.statusCode == 410;
+
+  /// One batched request for the playlists and saved items not yet known,
+  /// then, online, one small check for each playlist the batch left out.
+  Future<void> _describe(
+    List<PlaylistSessionListing> head,
+    bool offline,
+  ) async {
+    final client = _sessions?.factory.getClientIfExists(_server);
+    if (client == null) return;
+    final wanted = <String>{
+      for (final entry in head) ...[
+        entry.key.playlist,
+        ?entry.summary?.currentItemId,
+      ],
+    }..removeWhere(_items.containsKey);
+    if (wanted.isNotEmpty) {
+      final ids = wanted.toList(growable: false);
+      final found = <String, AggregatedItem>{};
+      void add(Map raw) {
+        final id = raw['Id']?.toString();
+        if (id == null || !wanted.contains(id)) return;
+        found[id] = AggregatedItem(
+          id: id,
+          serverId: _server,
+          rawData: raw.cast<String, dynamic>(),
+        );
+      }
+
+      var answered = false;
+      try {
+        final data = await client.itemsApi.getItems(
+          ids: ids,
+          limit: ids.length,
+          fields: 'PrimaryImageAspectRatio,SeriesName',
+        );
+        for (final raw in (data['Items'] as List? ?? const []).whereType<Map>()) {
+          add(raw);
+        }
+        answered = true;
+      } on DioException catch (error) {
+        if (_notFound(error) && !offline) {
+          // Some servers reject a whole batch over one missing item.
+          answered = true;
+          for (final id in ids) {
+            if (_disposed || !scoped) return;
+            try {
+              add(await client.itemsApi.getItem(id));
+            } on DioException catch (error) {
+              if (!_notFound(error)) answered = false;
+            } catch (_) {
+              answered = false;
+            }
+          }
+        }
+      } catch (_) {
+        // Cards keep their stored details.
+      }
+      if (_disposed || !scoped) return;
+      for (final id in ids) {
+        final item = found[id];
+        if (item != null) {
+          _items[id] = item;
+        } else if (answered && !offline) {
+          // Downloads describe only what was downloaded, so an offline miss
+          // says nothing about the server.
+          _items[id] = null;
+        }
+      }
+    }
+    if (offline) return;
+    final api = onlineClientOf(client).itemsApi;
+    for (final entry in head) {
+      final playlist = entry.key.playlist;
+      if (_gone.containsKey(playlist) ||
+          !_items.containsKey(playlist) ||
+          _items[playlist] != null) {
+        continue;
+      }
+      if (_disposed || !scoped) return;
+      try {
+        // Touch the playlist itself, as Resume does, before calling it gone.
+        await api.getPlaylistItems(playlist, startIndex: 0, limit: 1);
+        _gone[playlist] = false;
+      } on DioException catch (error) {
+        if (_notFound(error)) _gone[playlist] = true;
+      } catch (_) {}
+    }
+  }
+
+  @override
+  void dispose() {
+    _disposed = true;
+    _release();
+    super.dispose();
+  }
+}
+
+/// Resumes [entry] straight away, as choosing its card does. A session that
+/// cannot be read opens its options, where Dismiss is what is left.
+Future<void> openContinuePlaylist(
+  BuildContext context,
+  ContinuePlaylistEntry entry,
+) {
+  if (!entry.readable) return showContinuePlaylistEntryActions(context, entry);
+  return resumeSavedPlaylist(context, entry.origin);
+}
+
+/// Resume, Restart, View Playlist and Dismiss for [entry].
+Future<void> showContinuePlaylistEntryActions(
+  BuildContext context,
+  ContinuePlaylistEntry entry,
+) => showContinuePlaylistActions(
+  context,
+  entry.origin,
+  readable: entry.readable,
+  onView: entry.sourceUnavailable
+      ? null
+      : () => context.push(
+          Destinations.item(entry.key.playlist, serverId: entry.key.server),
+        ),
+);
+
+/// A Continue Playlists card: the playlist's square artwork, its name, the
+/// saved movie or episode, where it is in the queue and how much of that
+/// item is left. Built on [MediaCard] so it focuses, scales and reads like
+/// every other card.
+class ContinuePlaylistCard extends StatelessWidget {
+  const ContinuePlaylistCard({
+    super.key,
+    required this.entry,
+    required this.width,
+    this.focused,
+    this.focusNode,
+    this.focusColor,
+    this.cardFocusExpansion = true,
+    this.onTap,
+    this.onLongPress,
+  });
+
+  final ContinuePlaylistEntry entry;
+  final double width;
+
+  /// Set when a row drives focus itself, as Home's rows do.
+  final bool? focused;
+  final FocusNode? focusNode;
+  final Color? focusColor;
+  final bool cardFocusExpansion;
+  final VoidCallback? onTap;
+  final VoidCallback? onLongPress;
+
+  /// How tall a card of [width] lays out: square artwork and three lines.
+  static double layoutHeight(BuildContext context, double width) {
+    final base =
+        Theme.of(context).textTheme.bodySmall ?? const TextStyle(fontSize: 12);
+    final line =
+        MediaQuery.textScalerOf(context).scale(base.fontSize ?? 12) *
+            (base.height ?? 1.2) +
+        2;
+    return MediaCard.layoutHeight(
+          context,
+          width: width,
+          aspectRatio: 1,
+          hasSubtitle: true,
+        ) +
+        line +
+        // The gap MediaCard leaves above a subtitle widget, and room for
+        // rounding.
+        4;
+  }
+
+  String? _imageUrl() {
+    final playlist = entry.playlist;
+    final tag = playlist?.primaryImageTag;
+    if (playlist == null || tag == null) return null;
+    final client = GetIt.instance<PlaylistSessionPlayback>().factory
+        .getClientIfExists(entry.key.server);
+    return client?.imageApi.getPrimaryImageUrl(
+      playlist.id,
+      maxWidth: MediaCard.decodeMaxWidthFor(1),
+      tag: tag,
+    );
+  }
+
+  static String _left(AppLocalizations l10n, Duration left) {
+    final minutes = (left.inSeconds / 60).ceil();
+    final hours = minutes ~/ 60;
+    if (hours == 0) return l10n.guideMinutesLeft(minutes);
+    if (minutes % 60 == 0) return l10n.guideHoursLeft(hours);
+    return l10n.guideHoursMinutesLeft(hours, minutes % 60);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final l10n = AppLocalizations.of(context);
+    final summary = entry.summary;
+    final subtle = Theme.of(context).textTheme.bodySmall?.copyWith(
+      color: Colors.white70,
+    );
+    final remaining = entry.remaining;
+    final details = summary == null
+        ? l10n.unavailable
+        : [
+            l10n.playlistSessionPosition(summary.position, summary.total),
+            if (remaining != null) _left(l10n, remaining),
+          ].join(' · ');
+    final status = entry.sourceUnavailable
+        ? (Icons.link_off, l10n.playlistUnavailable)
+        : entry.offline
+        ? (Icons.cloud_off, l10n.playlistSessionOffline)
+        : null;
+    final progress = entry.progress;
+    return MediaCard(
+      key: ValueKey('continue-playlist-${entry.key.playlist}'),
+      title: entry.name,
+      subtitleWidget: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Text(
+            entry.sourceUnavailable
+                ? l10n.playlistUnavailable
+                : entry.currentTitle ?? '',
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: subtle,
+          ),
+          Text(
+            details,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: subtle,
+          ),
+        ],
+      ),
+      imageUrl: _imageUrl(),
+      itemType: 'Playlist',
+      width: width,
+      aspectRatio: 1,
+      playedPercentage: progress == null ? null : progress * 100,
+      focusColor: focusColor,
+      cardFocusExpansion: cardFocusExpansion,
+      externalIsFocused: focused,
+      focusNode: focusNode,
+      onTap: onTap,
+      onLongPress: onLongPress,
+      overlayOccupiesTopLeft: status != null,
+      imageOverlays: [
+        if (status != null)
+          Positioned(
+            top: 6,
+            left: 6,
+            child: _Badge(icon: status.$1, label: status.$2),
+          ),
+        if (summary != null && (summary.shuffled || summary.repeat != 'none'))
+          Positioned(
+            top: 6,
+            right: 6,
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (summary.shuffled)
+                  _Badge(icon: Icons.shuffle, label: l10n.shuffle),
+                if (summary.shuffled && summary.repeat != 'none')
+                  const SizedBox(width: 4),
+                if (summary.repeat == 'all')
+                  _Badge(icon: Icons.repeat, label: l10n.queueRepeatAll),
+                if (summary.repeat == 'one')
+                  _Badge(icon: Icons.repeat_one, label: l10n.queueRepeatOne),
+              ],
+            ),
+          ),
+      ],
+    );
+  }
+}
+
+/// A small icon over the artwork, named for screen readers.
+class _Badge extends StatelessWidget {
+  const _Badge({required this.icon, required this.label});
+
+  final IconData icon;
+  final String label;
+
+  @override
+  Widget build(BuildContext context) => Semantics(
+    label: label,
+    child: Tooltip(
+      message: label,
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          color: Colors.black.withValues(alpha: 0.6),
+          borderRadius: BorderRadius.circular(4),
+        ),
+        child: Padding(
+          padding: const EdgeInsets.all(3),
+          child: Icon(icon, size: 14, color: Colors.white),
+        ),
+      ),
+    ),
+  );
+}
+
+/// Continue Playlists above the playlist library's grid. Takes no room while
+/// there is nothing to continue.
+class ContinuePlaylistsSection extends StatefulWidget {
+  const ContinuePlaylistsSection({
+    super.key,
+    required this.focusNode,
+    required this.onUp,
+    required this.onDown,
+    this.horizontalPadding = 16,
+    this.focusColor,
+    this.cardWidth = 150,
+  });
+
+  /// Focuses the row, for Up from the grid's top row.
+  final FocusNode focusNode;
+  final VoidCallback onUp;
+  final VoidCallback onDown;
+  final double horizontalPadding;
+  final Color? focusColor;
+  final double cardWidth;
+
+  /// Cards shown before See All takes over.
+  static const shown = 20;
+
+  @override
+  State<ContinuePlaylistsSection> createState() =>
+      ContinuePlaylistsSectionState();
+}
+
+class ContinuePlaylistsSectionState extends State<ContinuePlaylistsSection> {
+  late final ContinuePlaylists _sessions = ContinuePlaylists(
+    resolveLimit: ContinuePlaylistsSection.shown,
+  )..addListener(_changed);
+
+  /// Whether there are cards to move focus to.
+  bool get hasEntries => _sessions.entries.isNotEmpty;
+
+  void _changed() {
+    if (mounted) setState(() {});
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    unawaited(_sessions.refresh());
+  }
+
+  @override
+  void dispose() {
+    _sessions
+      ..removeListener(_changed)
+      ..dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final all = _sessions.entries;
+    if (all.isEmpty) return const SizedBox.shrink();
+    final l10n = AppLocalizations.of(context);
+    final entries = all.take(ContinuePlaylistsSection.shown).toList();
+    final width = widget.cardWidth;
+    final expansion = MediaCard.focusHeadroom(width, expansion: true);
+    // The row's padding comes out of its height.
+    final height =
+        ContinuePlaylistCard.layoutHeight(context, width) + expansion + 8;
+    final pad = widget.horizontalPadding;
+    return Padding(
+      padding: const EdgeInsets.only(top: 8, bottom: 4),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Padding(
+            padding: EdgeInsets.symmetric(horizontal: pad),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    l10n.continuePlaylists,
+                    style: Theme.of(context).textTheme.titleMedium?.copyWith(
+                      color: Colors.white,
+                    ),
+                  ),
+                ),
+                if (all.length > entries.length)
+                  TextButton(
+                    onPressed: () => showSavedPlaylistPlayback(context),
+                    child: Text(l10n.seeAll),
+                  ),
+              ],
+            ),
+          ),
+          LockedFocusRow<ContinuePlaylistEntry>(
+            items: entries,
+            hubKey: 'continue-playlists-library',
+            focusNode: widget.focusNode,
+            itemKey: (entry, _) => entry.key.playlist,
+            height: height,
+            itemExtent: width,
+            itemSpacing: MediaCard.focusGap(width),
+            padding: EdgeInsets.fromLTRB(pad, 4 + expansion, pad, 4),
+            clipBehavior: Clip.none,
+            onTap: (_, entry) => unawaited(openContinuePlaylist(context, entry)),
+            onLongPress: (_, entry) =>
+                unawaited(showContinuePlaylistEntryActions(context, entry)),
+            onVerticalNavigation: (isUp) {
+              isUp ? widget.onUp() : widget.onDown();
+              return true;
+            },
+            itemBuilder: (context, entry, _, focused) => Align(
+              alignment: Alignment.bottomCenter,
+              child: ContinuePlaylistCard(
+                entry: entry,
+                width: width,
+                focused: focused,
+                focusColor: widget.focusColor,
+                onTap: () => unawaited(openContinuePlaylist(context, entry)),
+                onLongPress: () =>
+                    unawaited(showContinuePlaylistEntryActions(context, entry)),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}

@@ -25,7 +25,7 @@ Future<bool> Function(
 )?
 debugSavedPlaylistStart;
 
-enum _SavedAction { restart, dismiss }
+enum _SavedAction { resume, restart, view, dismiss }
 
 /// The signed-in account a saved-session action belongs to. Every await is
 /// followed by [wanted], so a switched account or a closed page stops it.
@@ -144,12 +144,52 @@ Future<void> showSavedPlaylistActions(
     title: origin.name ?? AppLocalizations.of(context).resume,
     canRestart: readable,
   );
+  if (!context.mounted) return;
+  await _act(context, scope, origin, action);
+}
+
+/// A Continue Playlists card's options: Resume, Restart, View Playlist and
+/// Dismiss. [readable] false leaves only Dismiss; [onView] null, for a
+/// playlist that is gone, leaves out View Playlist.
+Future<void> showContinuePlaylistActions(
+  BuildContext context,
+  PlaylistQueueOrigin origin, {
+  required bool readable,
+  VoidCallback? onView,
+}) async {
+  final scope = _Scope.of(origin);
+  if (scope == null || !scope.scoped()) return;
+  final action = await _pickAction(
+    context,
+    title: origin.name ?? AppLocalizations.of(context).resume,
+    canResume: readable,
+    canRestart: readable,
+    canView: onView != null,
+  );
+  if (action == _SavedAction.view) {
+    if (context.mounted && scope.scoped()) onView?.call();
+    return;
+  }
+  if (!context.mounted) return;
+  await _act(context, scope, origin, action);
+}
+
+Future<void> _act(
+  BuildContext context,
+  _Scope scope,
+  PlaylistQueueOrigin origin,
+  _SavedAction? action,
+) async {
   if (action == null || !context.mounted || !scope.scoped()) return;
   switch (action) {
+    case _SavedAction.resume:
+      await resumeSavedPlaylist(context, origin);
     case _SavedAction.restart:
       await resumeSavedPlaylist(context, origin, restart: true);
     case _SavedAction.dismiss:
       await _dismiss(context, scope, scope.key(origin.playlistId));
+    case _SavedAction.view:
+      break;
   }
 }
 
@@ -157,10 +197,14 @@ Future<_SavedAction?> _pickAction(
   BuildContext context, {
   required String title,
   required bool canRestart,
+  bool canResume = false,
+  bool canView = false,
 }) {
   final l10n = AppLocalizations.of(context);
   final options = [
+    if (canResume) (_SavedAction.resume, Icons.play_arrow, l10n.resume),
     if (canRestart) (_SavedAction.restart, Icons.restart_alt, l10n.restart),
+    if (canView) (_SavedAction.view, Icons.playlist_play, l10n.openPlaylist),
     (_SavedAction.dismiss, Icons.close, l10n.dismiss),
   ];
   return showFocusRestoringDialog<_SavedAction>(
@@ -195,52 +239,35 @@ Future<void> _dismiss(
   }
 }
 
-/// Every saved session of this account, for when there is no playlist page
-/// to resume from, including sessions whose playlist is gone. Choosing one
-/// resumes it; its long press or menu offers Restart and Dismiss. It does not
-/// add a Home row or change library visibility.
+/// Every saved session of this account, most recently played first: the
+/// View All of Continue Playlists, and the way to sessions whose playlist is
+/// gone or offline (Downloads reaches it too). Choosing one resumes it; its
+/// long press or menu offers Restart and Dismiss. It reads each session's
+/// stored summary, never its queue.
 Future<void> showSavedPlaylistPlayback(BuildContext context) async {
   final scope = _Scope.of(null);
   if (scope == null) return;
   final l10n = AppLocalizations.of(context);
-  Future<List<({PlaylistSessionKey key, PlaylistSession? saved})>>
-  read() async {
+  Future<List<PlaylistSessionListing>> read() async {
     if (!scope.scoped()) return [];
-    final keys = await scope.store.keysFor(scope.server, scope.user);
-    final entries = <({PlaylistSessionKey key, PlaylistSession? saved})>[];
-    for (final key in keys) {
-      if (!scope.scoped()) return [];
-      try {
-        final saved = await scope.store.load(
-          key.server,
-          key.user,
-          key.playlist,
-        );
-        if (saved != null) entries.add((key: key, saved: saved));
-      } on FormatException {
-        entries.add((key: key, saved: null));
-      }
-    }
-    return entries;
+    return scope.store.summariesFor(scope.server, scope.user);
   }
+
+  String nameOf(PlaylistSessionListing entry) =>
+      entry.summary?.playlistName ?? entry.key.playlist;
 
   final list = read();
   final selected =
       await showFocusRestoringDialog<
-        ({
-          ({PlaylistSessionKey key, PlaylistSession? saved}) entry,
-          _SavedAction? action,
-        })
+        ({PlaylistSessionListing entry, _SavedAction? action})
       >(
         context: context,
         builder: (dialog) {
-          Future<void> more(
-            ({PlaylistSessionKey key, PlaylistSession? saved}) entry,
-          ) async {
+          Future<void> more(PlaylistSessionListing entry) async {
             final action = await _pickAction(
               dialog,
-              title: entry.saved?.playlistName ?? entry.key.playlist,
-              canRestart: entry.saved != null,
+              title: nameOf(entry),
+              canRestart: entry.summary != null,
             );
             if (action != null && dialog.mounted) {
               Navigator.of(dialog).pop((entry: entry, action: action));
@@ -248,7 +275,7 @@ Future<void> showSavedPlaylistPlayback(BuildContext context) async {
           }
 
           return AlertDialog(
-            title: Text('${l10n.playlists} · ${l10n.resume}'),
+            title: Text(l10n.continuePlaylists),
             content: SizedBox(
               width: 440,
               child: FutureBuilder(
@@ -265,19 +292,23 @@ Future<void> showSavedPlaylistPlayback(BuildContext context) async {
                     itemCount: entries.length,
                     itemBuilder: (_, index) {
                       final entry = entries[index];
+                      final summary = entry.summary;
                       return ListTile(
                         autofocus: index == 0,
-                        title: Text(
-                          entry.saved?.playlistName ?? entry.key.playlist,
+                        title: Text(nameOf(entry)),
+                        subtitle: Text(
+                          summary == null
+                              ? l10n.unavailable
+                              : l10n.playlistSessionPosition(
+                                  summary.position,
+                                  summary.total,
+                                ),
                         ),
-                        subtitle: entry.saved == null
-                            ? Text(l10n.unavailable)
-                            : null,
-                        onTap: entry.saved == null
+                        onTap: summary == null
                             ? () => more(entry)
-                            : () =>
-                                  Navigator.of(dialog)
-                                      .pop((entry: entry, action: null)),
+                            : () => Navigator.of(
+                                dialog,
+                              ).pop((entry: entry, action: null)),
                         onLongPress: () => more(entry),
                         trailing: IconButton(
                           icon: const Icon(Icons.more_vert),
@@ -301,17 +332,13 @@ Future<void> showSavedPlaylistPlayback(BuildContext context) async {
       );
   if (selected == null || !context.mounted || !scope.scoped()) return;
   final (:entry, :action) = selected;
-  final saved = entry.saved;
-  if (action == _SavedAction.dismiss) {
-    await _dismiss(context, scope, entry.key);
-  } else if (saved != null) {
-    await _restore(
-      context,
-      scope,
-      saved,
-      restart: action == _SavedAction.restart,
-    );
-  }
+  final origin = PlaylistQueueOrigin(
+    serverId: entry.key.server,
+    userId: entry.key.user,
+    playlistId: entry.key.playlist,
+    name: entry.summary?.playlistName,
+  );
+  await _act(context, scope, origin, action ?? _SavedAction.resume);
 }
 
 Future<void> _restore(
@@ -508,8 +535,8 @@ Future<bool> _launch(
   );
 }
 
-/// Whether [origin] has a saved session, kept current as sessions are saved
-/// for the first time, completed or dismissed.
+/// Whether [origin] has a saved session, kept current as sessions are
+/// created, saved, completed or dismissed.
 class SavedPlaylistSessionStatus extends ChangeNotifier {
   SavedPlaylistSessionStatus(this.origin) {
     final di = GetIt.instance;
@@ -533,12 +560,12 @@ class SavedPlaylistSessionStatus extends ChangeNotifier {
     final read = ++_reads;
     bool value;
     try {
-      value =
-          await store.load(origin.serverId, origin.userId, origin.playlistId) !=
-          null;
-    } on FormatException {
-      // Still listed, so it can be dismissed.
-      value = true;
+      // An unreadable session still counts, so it can be dismissed.
+      value = await store.contains(
+        origin.serverId,
+        origin.userId,
+        origin.playlistId,
+      );
     } catch (_) {
       // A passing read failure keeps what was last known.
       return;
