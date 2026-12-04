@@ -298,4 +298,75 @@ void main() {
       },
     );
   });
+
+  group('durations in the saved summary', () {
+    AggregatedItem timed(String id, int? minutes) => AggregatedItem(
+      id: id,
+      serverId: 's',
+      rawData: {
+        'Id': id,
+        'RunTimeTicks': ?(minutes == null ? null : minutes * 60 * 10000000),
+      },
+    );
+
+    Future<PlaylistSessionDurations?> savedDurations() async =>
+        (await store.summariesFor('s', 'u')).single.summary?.durations;
+
+    test('come from the queue the player holds, edits included', () async {
+      manager.queueService.setQueue([
+        timed('a', 10),
+        timed('b', 20),
+        timed('a', 10),
+        timed('live', null),
+      ], source: _origin);
+      final owner = Object();
+      await sessions.capture(PlaylistPlaybackEvent.ready, owner, Duration.zero);
+      manager.queueService.next();
+      await sessions.capture(
+        PlaylistPlaybackEvent.checkpoint,
+        owner,
+        const Duration(minutes: 5),
+      );
+      expect(await savedDurations(), (
+        totalMs: const Duration(minutes: 40).inMilliseconds,
+        remainingMs: const Duration(minutes: 15 + 10).inMilliseconds,
+        unknown: 1,
+      ));
+    });
+
+    test('missing media counts as unknown', () async {
+      final original = PlaylistSession(
+        serverId: 's',
+        userId: 'u',
+        playlistId: 'p',
+        itemIds: ['a', 'gone', 'c'],
+        activeOrder: [0, 1, 2],
+        originalOrder: [0, 1, 2],
+        currentOccurrence: 0,
+        positionMs: 0,
+        shuffled: false,
+        repeat: 'all',
+      );
+      final plan = PlaylistSessionRestore.prepare(original, {
+        'a': timed('a', 10),
+        'c': timed('c', 30),
+      }, restart: false)!;
+      manager.queueService.restoreSessionQueue(
+        plan.items,
+        activeOrder: plan.order.active,
+        originalOrder: plan.order.original,
+        currentOccurrence: plan.order.occurrence,
+        shuffled: plan.order.shuffled,
+        repeat: plan.order.repeat,
+        source: _origin,
+      );
+      final owner = sessions.launchOwner(plan);
+      await sessions.capture(PlaylistPlaybackEvent.ready, owner, Duration.zero);
+      expect(await savedDurations(), (
+        totalMs: const Duration(minutes: 40).inMilliseconds,
+        remainingMs: const Duration(minutes: 40).inMilliseconds,
+        unknown: 1,
+      ));
+    });
+  });
 }

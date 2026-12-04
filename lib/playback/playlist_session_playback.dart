@@ -246,14 +246,28 @@ class PlaylistSessionPlayback {
     }
     if (!identical(_owner, owner)) return;
     final gaps = _gaps;
-    PlaylistSession captureLive({bool completed = false}) => gaps == null
-        ? PlaylistSession.capture(live, positionMs: positionMs, itemId: itemId)
-        : gaps.merge(
-            live,
-            positionMs: positionMs,
-            itemId: itemId,
-            completed: completed,
-          );
+    PlaylistSession captureLive({bool completed = false}) {
+      final session = gaps == null
+          ? PlaylistSession.capture(
+              live,
+              positionMs: positionMs,
+              itemId: itemId,
+            )
+          : gaps.merge(
+              live,
+              positionMs: positionMs,
+              itemId: itemId,
+              completed: completed,
+            );
+      // Runtimes the queue already holds; missing media has none and counts
+      // as unknown. Nothing is fetched for them.
+      final runtimes = <String, int>{
+        for (final entry in live.original)
+          if ((entry.item as AggregatedItem).runtime case final runtime?)
+            (entry.item as AggregatedItem).id: runtime.inMilliseconds,
+      };
+      return session.measured((id) => runtimes[id]);
+    }
     if (starting) {
       final value = captureLive();
       final intent = _intent = checkpoints.beginIntent(

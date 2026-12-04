@@ -5,6 +5,18 @@ import 'package:playback_core/playback_core.dart';
 
 typedef PlaylistSessionKey = ({String server, String user, String playlist});
 
+/// How long a saved session runs, from the runtimes its queue held when it
+/// was saved. [totalMs] covers every occurrence once, duplicates included;
+/// [remainingMs] is the rest of the current occurrence and everything after
+/// it in the active order, one pass with no repeats. [unknown] counts the
+/// occurrences with no runtime, missing media included, which neither sum
+/// covers.
+typedef PlaylistSessionDurations = ({
+  int totalMs,
+  int remainingMs,
+  int unknown,
+});
+
 /// The shape of [QueueService.sessionSnapshot].
 typedef PlaylistLiveQueue = ({
   List<({Object identity, dynamic item})> active,
@@ -45,6 +57,7 @@ class PlaylistSession {
     required this.shuffled,
     required this.repeat,
     this.playlistName,
+    this.durations,
   }) : itemIds = _boundedCopy(itemIds),
        activeOrder = _boundedCopy(activeOrder),
        originalOrder = _boundedCopy(originalOrder) {
@@ -79,6 +92,54 @@ class PlaylistSession {
   final int positionMs;
   final bool shuffled;
   final String repeat;
+
+  /// Kept only in the summary beside the checkpoint, never in its payload.
+  final PlaylistSessionDurations? durations;
+
+  PlaylistSession._withDurations(PlaylistSession from, this.durations)
+    : serverId = from.serverId,
+      userId = from.userId,
+      playlistId = from.playlistId,
+      playlistName = from.playlistName,
+      itemIds = from.itemIds,
+      activeOrder = from.activeOrder,
+      originalOrder = from.originalOrder,
+      currentOccurrence = from.currentOccurrence,
+      positionMs = from.positionMs,
+      shuffled = from.shuffled,
+      repeat = from.repeat;
+
+  /// This session with its [durations] measured by [runtimeMs], which gives
+  /// an item's runtime or null when it has none. Null durations when no
+  /// occurrence has a runtime. One pass over the order, the same as a
+  /// capture's own.
+  PlaylistSession measured(int? Function(String itemId) runtimeMs) {
+    var total = 0;
+    var remaining = 0;
+    var unknown = 0;
+    var known = 0;
+    final at = activeOrder.indexOf(currentOccurrence);
+    for (var index = 0; index < activeOrder.length; index++) {
+      final ms = runtimeMs(itemIds[activeOrder[index]]);
+      if (ms == null || ms <= 0) {
+        unknown++;
+        continue;
+      }
+      known++;
+      total += ms;
+      if (index == at) {
+        remaining += ms > positionMs ? ms - positionMs : 0;
+      } else if (index > at) {
+        remaining += ms;
+      }
+    }
+    return PlaylistSession._withDurations(
+      this,
+      known == 0
+          ? null
+          : (totalMs: total, remainingMs: remaining, unknown: unknown),
+    );
+  }
 
   PlaylistSessionKey get key =>
       (server: serverId, user: userId, playlist: playlistId);
@@ -213,6 +274,7 @@ class PlaylistSessionSummary {
     required this.positionMs,
     required this.shuffled,
     required this.repeat,
+    this.durations,
   });
 
   /// [position] counts from one through the saved active order, so it says
@@ -226,6 +288,7 @@ class PlaylistSessionSummary {
         positionMs: session.positionMs,
         shuffled: session.shuffled,
         repeat: session.repeat,
+        durations: session.durations,
       );
 
   final String? playlistName;
@@ -236,6 +299,10 @@ class PlaylistSessionSummary {
   final bool shuffled;
   final String repeat;
 
+  /// Null for a summary saved before durations were kept, or for a queue
+  /// with no runtimes.
+  final PlaylistSessionDurations? durations;
+
   String encode() => jsonEncode({
     'name': playlistName,
     'item': currentItemId,
@@ -244,7 +311,23 @@ class PlaylistSessionSummary {
     'positionMs': positionMs,
     'shuffled': shuffled,
     'repeat': repeat,
+    if (durations case final d?) ...{
+      'totalMs': d.totalMs,
+      'remainingMs': d.remainingMs,
+      'unknown': d.unknown,
+    },
   });
+
+  static PlaylistSessionDurations? _durations(Map<String, dynamic> map) {
+    final total = map['totalMs'];
+    final remaining = map['remainingMs'];
+    final unknown = map['unknown'];
+    if (total is! int || remaining is! int || unknown is! int) return null;
+    if (total <= 0 || remaining < 0 || remaining > total || unknown < 0) {
+      return null;
+    }
+    return (totalMs: total, remainingMs: remaining, unknown: unknown);
+  }
 
   /// Null for anything this version did not write, so the caller can read
   /// the checkpoint itself instead.
@@ -260,6 +343,8 @@ class PlaylistSessionSummary {
         positionMs: map['positionMs'] as int,
         shuffled: map['shuffled'] as bool,
         repeat: map['repeat'] as String,
+        // A malformed duration loses only the duration, not the session.
+        durations: _durations(map),
       );
       final valid =
           PlaylistSession.validId(summary.currentItemId) &&

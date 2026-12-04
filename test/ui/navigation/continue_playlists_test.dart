@@ -542,6 +542,82 @@ void main() {
       expect(inPanel(find.byType(BoundedNetworkImage)), findsNothing);
     });
 
+    ContinuePlaylistEntry withDurations(
+      ContinuePlaylistEntry entry,
+      PlaylistSessionDurations? durations,
+    ) {
+      final summary = entry.summary!;
+      return ContinuePlaylistEntry(
+        key: entry.key,
+        updatedAt: entry.updatedAt,
+        summary: PlaylistSessionSummary(
+          playlistName: summary.playlistName,
+          currentItemId: summary.currentItemId,
+          position: summary.position,
+          total: summary.total,
+          positionMs: summary.positionMs,
+          shuffled: summary.shuffled,
+          repeat: summary.repeat,
+          durations: durations,
+        ),
+        playlist: entry.playlist,
+        current: entry.current,
+      );
+    }
+
+    testWidgets('shows the session and queue time it saved', (tester) async {
+      final entry = await morning(tester);
+      await pumpPanel(
+        tester,
+        withDurations(entry, (
+          totalMs: const Duration(hours: 41, minutes: 20).inMilliseconds,
+          remainingMs: const Duration(hours: 12, minutes: 5).inMilliseconds,
+          unknown: 0,
+        )),
+      );
+      expect(inPanel(find.text('Session 1d 17h · 12h 5m left')), findsOneWidget);
+
+      // The compact card keeps its two lines without the durations.
+      await tester.pumpWidget(
+        app(
+          Center(
+            child: ContinuePlaylistCard(
+              entry: withDurations(entry, (
+                totalMs: 1000000,
+                remainingMs: 500000,
+                unknown: 1,
+              )),
+              width: 180,
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      expect(find.text('2 of 3 · 10m left'), findsOneWidget);
+      expect(find.textContaining('Session'), findsNothing);
+
+      await pumpPanel(
+        tester,
+        withDurations(entry, (
+          totalMs: const Duration(minutes: 45).inMilliseconds,
+          remainingMs: const Duration(minutes: 30).inMilliseconds,
+          unknown: 3,
+        )),
+      );
+      expect(inPanel(find.text('Session 45m · 30m left')), findsOneWidget);
+      // On its own line, so an ellipsis never cuts the caveat off.
+      expect(inPanel(find.text('3 items without a duration')), findsOneWidget);
+    });
+
+    testWidgets('a summary saved without durations shows no time line', (
+      tester,
+    ) async {
+      final entry = await morning(tester);
+      await pumpPanel(tester, withDurations(entry, null));
+      expect(inPanel(find.textContaining('Session')), findsNothing);
+      expect(inPanel(find.text('2 of 3 · 10m left')), findsOneWidget);
+    });
+
     testWidgets('Hide Media Description hides the synopsis', (tester) async {
       await prefs.set(UserPreferences.hideHomeMediaDescription, true);
       final entry = await morning(tester);
@@ -549,6 +625,28 @@ void main() {
       expect(inPanel(find.text('Show · S1:E2 - Pilot')), findsOneWidget);
       expect(inPanel(find.text('Where it all begins.')), findsNothing);
     });
+  });
+
+  testWidgets('long durations read in days, hours and minutes', (
+    tester,
+  ) async {
+    await tester.pumpWidget(app(const SizedBox()));
+    final l10n = AppLocalizations.of(
+      tester.element(find.byType(SizedBox)),
+    );
+    String f(Duration d) => formatPlaylistDuration(l10n, d);
+    expect(f(Duration.zero), '0m');
+    expect(f(const Duration(seconds: 1)), '1m', reason: 'rounded up');
+    expect(f(const Duration(minutes: 45)), '45m');
+    expect(f(const Duration(hours: 4)), '4h');
+    expect(f(const Duration(hours: 12, minutes: 5)), '12h 5m');
+    expect(f(const Duration(hours: 23, minutes: 59, seconds: 30)), '1d');
+    expect(f(const Duration(days: 3)), '3d');
+    expect(f(const Duration(days: 2, hours: 5, minutes: 50)), '2d 6h');
+    expect(f(const Duration(days: 1, minutes: 29)), '1d', reason: 'nearest');
+    expect(f(const Duration(days: 1, minutes: 59)), '1d 1h');
+    expect(f(const Duration(hours: 47, minutes: 45)), '2d');
+    expect(f(const Duration(minutes: -5)), '0m');
   });
 
   testWidgets('the library section hides while there is nothing to continue', (

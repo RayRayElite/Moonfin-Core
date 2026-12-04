@@ -42,6 +42,7 @@ class CarouselPanel extends StatelessWidget {
     this.heading,
     this.lead,
     this.status,
+    this.statusDetails = const [],
     this.progress,
   });
 
@@ -61,6 +62,10 @@ class CarouselPanel extends StatelessWidget {
 
   /// A line after [lead], such as where a session stands.
   final String? status;
+
+  /// Lines under [status], in the same style, each kept whole on its own
+  /// line so a caveat is never the part an ellipsis cuts off.
+  final List<String> statusDetails;
 
   /// A bar for how far into [item] playback is, from 0 to 1.
   final double? progress;
@@ -238,6 +243,16 @@ class CarouselPanel extends StatelessWidget {
           style: text(px(21, 13), 0.84, FontWeight.w500),
         ),
       ],
+      for (final detail in statusDetails)
+        if (detail.isNotEmpty) ...[
+          SizedBox(height: px(4, 2)),
+          Text(
+            detail,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: text(px(21, 13), 0.84, FontWeight.w500),
+          ),
+        ],
       if (progress != null) ...[
         SizedBox(height: px(10, 5)),
         _progressBar(progress, px),

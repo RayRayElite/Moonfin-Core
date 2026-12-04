@@ -7195,6 +7195,46 @@
   "@playlistSessionOffline": {
     "description": "Shown on a saved playlist session card while the server cannot be reached"
   },
+  "playlistSessionRuntime": "Session {total} · {left} left",
+  "@playlistSessionRuntime": {
+    "description": "How long a saved playlist session runs and how much of its queue is left, for example Session 41h 20m · 12h 5m left",
+    "placeholders": {
+      "total": {"type": "String"},
+      "left": {"type": "String"}
+    }
+  },
+  "playlistSessionUnknownDurations": "{count, plural, =1{1 item without a duration} other{{count} items without a duration}}",
+  "@playlistSessionUnknownDurations": {
+    "description": "Items in a saved playlist session whose length is unknown and not counted in its durations",
+    "placeholders": {
+      "count": {"type": "int"}
+    }
+  },
+  "playlistDurationDaysHours": "{days}d {hours}h",
+  "@playlistDurationDaysHours": {
+    "description": "A long duration in days and hours, for example 2d 5h",
+    "placeholders": {"days": {"type": "int"}, "hours": {"type": "int"}}
+  },
+  "playlistDurationDays": "{days}d",
+  "@playlistDurationDays": {
+    "description": "A long duration in whole days, for example 3d",
+    "placeholders": {"days": {"type": "int"}}
+  },
+  "playlistDurationHoursMinutes": "{hours}h {minutes}m",
+  "@playlistDurationHoursMinutes": {
+    "description": "A duration in hours and minutes, for example 12h 5m",
+    "placeholders": {"hours": {"type": "int"}, "minutes": {"type": "int"}}
+  },
+  "playlistDurationHours": "{hours}h",
+  "@playlistDurationHours": {
+    "description": "A duration in whole hours, for example 4h",
+    "placeholders": {"hours": {"type": "int"}}
+  },
+  "playlistDurationMinutes": "{minutes}m",
+  "@playlistDurationMinutes": {
+    "description": "A duration under an hour, for example 45m",
+    "placeholders": {"minutes": {"type": "int"}}
+  },
   "resumeAudio": "Resume Audio",
   "@resumeAudio": {
     "description": "Home section: resume audio"

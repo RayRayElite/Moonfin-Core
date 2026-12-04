@@ -144,4 +144,90 @@ void main() {
       'new',
     );
   });
+
+  group('durations', () {
+    // Active order a, a, b: occurrence 2 (a), then 0 (a), then 1 (b).
+    final runtimes = {'a': 600000, 'b': 1200000};
+
+    test('count every occurrence once and only what is left of one pass', () {
+      // Current is occurrence 0, the second in the active order.
+      final measured = session('p', pos: 60000, current: 0).measured(
+        (id) => runtimes[id],
+      );
+      expect(measured.durations, (
+        totalMs: 600000 + 600000 + 1200000,
+        remainingMs: (600000 - 60000) + 1200000,
+        unknown: 0,
+      ), reason: 'the duplicate counts twice; Repeat All adds no cycle');
+      final summary = PlaylistSessionSummary.of(measured);
+      expect(summary.durations, measured.durations);
+      final decoded = PlaylistSessionSummary.decode(summary.encode())!;
+      expect(decoded.durations, measured.durations);
+    });
+
+    test('Repeat One still counts the rest of the queue once', () {
+      final one = PlaylistSession(
+        serverId: 'server',
+        userId: 'user',
+        playlistId: 'p',
+        itemIds: ['a', 'b'],
+        activeOrder: [0, 1],
+        originalOrder: [0, 1],
+        currentOccurrence: 0,
+        positionMs: 0,
+        shuffled: false,
+        repeat: 'one',
+      ).measured((id) => runtimes[id]);
+      expect(one.durations!.remainingMs, 600000 + 1200000);
+    });
+
+    test('items without a runtime are counted as unknown, not as zero', () {
+      final measured = session('p', current: 1).measured(
+        (id) => id == 'a' ? null : 1200000,
+      );
+      expect(measured.durations, (
+        totalMs: 1200000,
+        remainingMs: 1200000,
+        unknown: 2,
+      ));
+      expect(
+        session('p').measured((_) => null).durations,
+        isNull,
+        reason: 'nothing known, nothing to show',
+      );
+    });
+
+    test('a position past the runtime leaves none of that item', () {
+      final measured = session('p', pos: 9999999, current: 1).measured(
+        (id) => runtimes[id],
+      );
+      expect(measured.durations!.remainingMs, 0, reason: 'b is the last');
+    });
+
+    test('durations stay out of the checkpoint itself', () {
+      final measured = session('p').measured((id) => runtimes[id]);
+      expect(measured.encode(), session('p').encode());
+      expect(PlaylistSession.decode(measured.encode()).durations, isNull);
+    });
+
+    test('older and malformed summaries keep everything but durations', () {
+      final older = PlaylistSessionSummary.of(session('p')).encode();
+      expect(older, isNot(contains('totalMs')));
+      expect(PlaylistSessionSummary.decode(older)!.durations, isNull);
+      for (final bad in [
+        '"totalMs":"x","remainingMs":1,"unknown":0',
+        '"totalMs":10,"remainingMs":11,"unknown":0',
+        '"totalMs":10,"remainingMs":-1,"unknown":0',
+        '"totalMs":0,"remainingMs":0,"unknown":0',
+        '"totalMs":10,"remainingMs":1,"unknown":-2',
+      ]) {
+        final decoded = PlaylistSessionSummary.decode(
+          '{"item":"a","position":1,"total":3,"positionMs":0,'
+          '"shuffled":false,"repeat":"none",$bad}',
+        );
+        expect(decoded, isNotNull, reason: bad);
+        expect(decoded!.durations, isNull, reason: bad);
+      }
+    });
+  });
 }

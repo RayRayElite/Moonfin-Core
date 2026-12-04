@@ -591,6 +591,49 @@ String _timeLeft(AppLocalizations l10n, Duration left) {
   return l10n.guideHoursMinutesLeft(hours, minutes % 60);
 }
 
+/// [value] as a playlist's long durations read: minutes, rounded up, under
+/// a day; days and hours, to the nearest hour, from a day on.
+String formatPlaylistDuration(AppLocalizations l10n, Duration value) {
+  final minutes = value.isNegative ? 0 : (value.inSeconds / 60).ceil();
+  if (minutes >= 24 * 60) {
+    final totalHours = (minutes / 60).round();
+    final days = totalHours ~/ 24;
+    final hours = totalHours % 24;
+    return hours == 0
+        ? l10n.playlistDurationDays(days)
+        : l10n.playlistDurationDaysHours(days, hours);
+  }
+  final hours = minutes ~/ 60;
+  if (hours > 0) {
+    return minutes % 60 == 0
+        ? l10n.playlistDurationHours(hours)
+        : l10n.playlistDurationHoursMinutes(hours, minutes % 60);
+  }
+  return l10n.playlistDurationMinutes(minutes);
+}
+
+/// "Session 41h 20m · 12h 5m left", then how many items have no duration
+/// on a line of its own, from what the session's summary saved. Empty
+/// without durations.
+List<String> sessionRuntimeLines(
+  AppLocalizations l10n,
+  PlaylistSessionSummary? summary,
+) {
+  final durations = summary?.durations;
+  if (durations == null) return const [];
+  return [
+    l10n.playlistSessionRuntime(
+      formatPlaylistDuration(l10n, Duration(milliseconds: durations.totalMs)),
+      formatPlaylistDuration(
+        l10n,
+        Duration(milliseconds: durations.remainingMs),
+      ),
+    ),
+    if (durations.unknown > 0)
+      l10n.playlistSessionUnknownDurations(durations.unknown),
+  ];
+}
+
 /// "N of M · time left", or null when the session cannot be read.
 String? _sessionStatus(AppLocalizations l10n, ContinuePlaylistEntry entry) {
   final summary = entry.summary;
@@ -662,6 +705,7 @@ class ContinuePlaylistPanel extends StatelessWidget {
       heading: entry.name,
       lead: lead,
       status: _sessionStatus(l10n, entry),
+      statusDetails: sessionRuntimeLines(l10n, summary),
       progress: current == null ? null : entry.progress,
       backdropUrl: _backdropUrl(current),
       ratings: current == null ? null : CarouselPanel.homeRatings(current, prefs),
