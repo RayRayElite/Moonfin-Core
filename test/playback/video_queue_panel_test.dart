@@ -109,6 +109,24 @@ void main() {
     expect(ids(), ['b', 'a', 'c']);
   });
 
+  testWidgets('focus restoration scrolls an unmounted row back instead of using a stale node', (tester) async {
+    final queue = QueueService()..setQueue([for (var i = 0; i < 40; i++) movie('i$i', 'I$i')]);
+    addTearDown(queue.dispose);
+    await tester.pumpWidget(host(queue, canEdit: () => true,
+      move: (id, anchor, revision) => queue.moveOccurrence(id, before: anchor, expectedRevision: revision),
+      remove: (id, revision) => queue.removeOccurrence(id, expectedRevision: revision)));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('queue-edit')));
+    await tester.pumpAndSettle();
+    final position = tester.state<ScrollableState>(find.byType(Scrollable).first).position;
+    position.jumpTo(position.maxScrollExtent);
+    await tester.pumpAndSettle();
+    tester.widget<ReorderableListView>(find.byType(ReorderableListView)).onReorderItem!(0, 5);
+    await tester.pumpAndSettle();
+    expect(queue.occurrences[5].item, isA<AggregatedItem>().having((i) => i.id, 'id', 'i0'));
+    expect(FocusManager.instance.primaryFocus?.debugLabel, 'Queue occurrence 0');
+  });
+
   testWidgets('explicit editor moves duplicate occurrences and forbids current removal', (tester) async {
     final a = movie('a', 'A');
     final queue = QueueService()..setQueue([a, movie('b', 'B'), a]);

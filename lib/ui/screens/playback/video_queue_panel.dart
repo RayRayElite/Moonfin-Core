@@ -270,10 +270,12 @@ class _VideoQueuePanelState extends State<VideoQueuePanel> {
       final index = widget.queue.occurrences.indexWhere((e) => identical(e.identity, focusTarget));
       if (index < 0 || !_scroll.hasClients) return;
       final node = _rowFocus[focusTarget];
-      if (node?.context != null) { node!.requestFocus(); return; }
+      if (node?.context?.mounted == true) { node!.requestFocus(); return; }
       _scroll.jumpTo((index * _rowExtent).clamp(0.0, _scroll.position.maxScrollExtent));
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted && after == widget.queue.revision) _rowFocus[focusTarget]?.requestFocus();
+        if (mounted && after == widget.queue.revision && _rowFocus[focusTarget]?.context?.mounted == true) {
+          _rowFocus[focusTarget]!.requestFocus();
+        }
       });
     });
   }
