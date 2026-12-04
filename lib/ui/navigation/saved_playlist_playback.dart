@@ -517,31 +517,57 @@ Future<bool> _launch(
   final manager = sessions.manager;
   final selectedItem = plan.items[plan.order.occurrence];
   final audio = selectedItem.isAudioLike;
-  // The video player opens before playback starts and its launch slot keeps
-  // a second one out, so another resume may prepare at once. Audio starts
-  // before its player opens, so this one stays the only resume until its
-  // playback has started or failed.
-  if (!audio) release();
-  return launchPlayerWhilePreparing(
-    context,
-    manager: manager,
-    destination: audio ? Destinations.audioPlayer : Destinations.videoPlayer,
-    startPlayback: (launch) async {
-      try {
-        return await _startPlaylist(
-          context,
-          sessions,
-          plan,
-          source,
-          wanted,
-          scoped,
-          launch,
-        );
-      } finally {
-        release();
-      }
-    },
+  return launchHoldingResumeClaim(
+    audio: audio,
+    release: release,
+    launch: (startPlayback) => launchPlayerWhilePreparing(
+      context,
+      manager: manager,
+      destination: audio ? Destinations.audioPlayer : Destinations.videoPlayer,
+      startPlayback: startPlayback,
+    ),
+    start: (launch) => _startPlaylist(
+      context,
+      sessions,
+      plan,
+      source,
+      wanted,
+      scoped,
+      launch,
+    ),
   );
+}
+
+/// The longest an audio start keeps other resumes out. Its start goes on;
+/// only the claim is let go, so a start stuck on the network cannot leave
+/// Resume doing nothing until the app restarts.
+const audioResumeClaimCap = Duration(seconds: 30);
+
+/// Runs [launch] around [start], letting go of the resume claim through
+/// [release] when another resume may safely begin.
+///
+/// The video player opens before playback starts and its launch slot keeps
+/// a second one out, so another resume may prepare at once. Audio starts
+/// before its player opens, so this one stays the only resume until its
+/// playback has started or failed, or [cap] has passed.
+@visibleForTesting
+Future<bool> launchHoldingResumeClaim({
+  required bool audio,
+  required VoidCallback release,
+  required Future<bool> Function(PlaybackStarter startPlayback) launch,
+  required PlaybackStarter start,
+  Duration cap = audioResumeClaimCap,
+}) {
+  if (!audio) release();
+  return launch((session) async {
+    final timer = audio ? Timer(cap, release) : null;
+    try {
+      return await start(session);
+    } finally {
+      timer?.cancel();
+      release();
+    }
+  });
 }
 
 Future<bool> _startPlaylist(

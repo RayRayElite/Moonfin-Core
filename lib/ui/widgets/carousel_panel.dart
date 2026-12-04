@@ -39,6 +39,10 @@ class CarouselPanel extends StatelessWidget {
     this.ratings,
     this.showOverview = true,
     this.mediaBadges = const [],
+    this.heading,
+    this.lead,
+    this.status,
+    this.progress,
   });
 
   final AggregatedItem item;
@@ -47,6 +51,19 @@ class CarouselPanel extends StatelessWidget {
   final Widget? ratings;
   final bool showOverview;
   final List<String> mediaBadges;
+
+  /// Replaces [item]'s name as the title, for a panel about something that
+  /// holds [item], such as a saved playlist session.
+  final String? heading;
+
+  /// Replaces the episode line under the title, and shows for any item.
+  final String? lead;
+
+  /// A line after [lead], such as where a session stands.
+  final String? status;
+
+  /// A bar for how far into [item] playback is, from 0 to 1.
+  final double? progress;
 
   /// The ratings for [item], following [settings] (Home's row ratings
   /// settings unless given), or null when it has none.
@@ -170,10 +187,15 @@ class CarouselPanel extends StatelessWidget {
 
   Widget _details(double Function(double, double) px) {
     final isEpisode = item.type == 'Episode';
-    final title = isEpisode && (item.seriesName ?? '').isNotEmpty
-        ? item.seriesName!
-        : item.name;
-    final lead = isEpisode ? SimpleInfoRow.episodeLead(item) : '';
+    final title =
+        heading ??
+        (isEpisode && (item.seriesName ?? '').isNotEmpty
+            ? item.seriesName!
+            : item.name);
+    final lead =
+        this.lead ?? (isEpisode ? SimpleInfoRow.episodeLead(item) : '');
+    final status = this.status ?? '';
+    final progress = this.progress;
     final info = _infoParts();
     final overview = item.overview ?? '';
     final ratings = this.ratings;
@@ -206,6 +228,19 @@ class CarouselPanel extends StatelessWidget {
           overflow: TextOverflow.ellipsis,
           style: text(px(26, 15), 1, FontWeight.w600),
         ),
+      ],
+      if (status.isNotEmpty) ...[
+        SizedBox(height: px(8, 3)),
+        Text(
+          status,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: text(px(21, 13), 0.84, FontWeight.w500),
+        ),
+      ],
+      if (progress != null) ...[
+        SizedBox(height: px(10, 5)),
+        _progressBar(progress, px),
       ],
       if (info.isNotEmpty) ...[
         SizedBox(height: px(14, 6)),
@@ -273,6 +308,21 @@ class CarouselPanel extends StatelessWidget {
       parts.add((text: genres.take(3).join(', '), pill: false));
     }
     return parts;
+  }
+
+  Widget _progressBar(double value, double Function(double, double) px) {
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(px(3, 2)),
+      child: SizedBox(
+        width: px(360, 160),
+        height: px(6, 3),
+        child: LinearProgressIndicator(
+          value: value.clamp(0.0, 1.0),
+          backgroundColor: Colors.white.withValues(alpha: 0.2),
+          color: AppColorScheme.accent,
+        ),
+      ),
+    );
   }
 
   Widget _separated(List<Widget> items, Widget dot, double gap) {

@@ -15,8 +15,12 @@ import '../../l10n/app_localizations.dart';
 import '../../playback/playlist_session_model.dart';
 import '../../playback/playlist_session_playback.dart';
 import '../../playback/playlist_session_store.dart';
+import '../../preference/user_preferences.dart';
+import '../screens/home/home_row_card_image.dart';
+import '../widgets/carousel_panel.dart';
 import '../widgets/focus/locked_focus_row.dart';
 import '../widgets/media_card.dart';
+import '../widgets/simple_info_row.dart';
 import 'destinations.dart';
 import 'saved_playlist_playback.dart';
 
@@ -125,6 +129,15 @@ class ContinuePlaylists extends ChangeNotifier {
   }
 
   final int resolveLimit;
+
+  /// What the one batched request asks for: the cards' details and the
+  /// Carousel panel's metadata, synopsis and backdrop.
+  static const _describeFields =
+      'PrimaryImageAspectRatio,SeriesName,Overview,Genres,CommunityRating,'
+      'CriticRating,OfficialRating,RunTimeTicks,ProductionYear,'
+      'ParentIndexNumber,IndexNumber,BackdropImageTags,ParentBackdropItemId,'
+      'ParentBackdropImageTags';
+
   PlaylistSessionPlayback? _sessions;
   MediaServerClient? _active;
   late final String _server;
@@ -310,7 +323,8 @@ class ContinuePlaylists extends ChangeNotifier {
         final data = await client.itemsApi.getItems(
           ids: ids,
           limit: ids.length,
-          fields: 'PrimaryImageAspectRatio,SeriesName',
+          // The Carousel panel's details come from this same request.
+          fields: _describeFields,
         );
         for (final raw in (data['Items'] as List? ?? const []).whereType<Map>()) {
           add(raw);
@@ -415,6 +429,7 @@ class ContinuePlaylistCard extends StatelessWidget {
     this.cardFocusExpansion = true,
     this.onTap,
     this.onLongPress,
+    this.onHoverStart,
   });
 
   final ContinuePlaylistEntry entry;
@@ -430,6 +445,7 @@ class ContinuePlaylistCard extends StatelessWidget {
   final bool cardFocusExpansion;
   final VoidCallback? onTap;
   final VoidCallback? onLongPress;
+  final VoidCallback? onHoverStart;
 
   static TextStyle? _detailStyle(BuildContext context) =>
       Theme.of(context).textTheme.bodySmall?.copyWith(color: Colors.white70);
@@ -485,27 +501,13 @@ class ContinuePlaylistCard extends StatelessWidget {
     );
   }
 
-  static String _left(AppLocalizations l10n, Duration left) {
-    final minutes = (left.inSeconds / 60).ceil();
-    final hours = minutes ~/ 60;
-    if (hours == 0) return l10n.guideMinutesLeft(minutes);
-    if (minutes % 60 == 0) return l10n.guideHoursLeft(hours);
-    return l10n.guideHoursMinutesLeft(hours, minutes % 60);
-  }
-
   @override
   Widget build(BuildContext context) {
     final l10n = AppLocalizations.of(context);
     final summary = entry.summary;
     final subtle = _detailStyle(context);
     final line = detailLineHeight(context);
-    final remaining = entry.remaining;
-    final details = summary == null
-        ? l10n.unavailable
-        : [
-            l10n.playlistSessionPosition(summary.position, summary.total),
-            if (remaining != null) _left(l10n, remaining),
-          ].join(' · ');
+    final details = _sessionStatus(l10n, entry) ?? l10n.unavailable;
     final status = entry.sourceUnavailable
         ? (Icons.link_off, l10n.playlistUnavailable)
         : entry.offline
@@ -549,6 +551,7 @@ class ContinuePlaylistCard extends StatelessWidget {
       focusNode: focusNode,
       onTap: onTap,
       onLongPress: onLongPress,
+      onHoverStart: onHoverStart,
       overlayOccupiesTopLeft: status != null,
       imageOverlays: [
         if (status != null)
@@ -575,6 +578,99 @@ class ContinuePlaylistCard extends StatelessWidget {
               ],
             ),
           ),
+      ],
+    );
+  }
+}
+
+String _timeLeft(AppLocalizations l10n, Duration left) {
+  final minutes = (left.inSeconds / 60).ceil();
+  final hours = minutes ~/ 60;
+  if (hours == 0) return l10n.guideMinutesLeft(minutes);
+  if (minutes % 60 == 0) return l10n.guideHoursLeft(hours);
+  return l10n.guideHoursMinutesLeft(hours, minutes % 60);
+}
+
+/// "N of M · time left", or null when the session cannot be read.
+String? _sessionStatus(AppLocalizations l10n, ContinuePlaylistEntry entry) {
+  final summary = entry.summary;
+  if (summary == null) return null;
+  final remaining = entry.remaining;
+  return [
+    l10n.playlistSessionPosition(summary.position, summary.total),
+    if (remaining != null) _timeLeft(l10n, remaining),
+  ].join(' · ');
+}
+
+/// The Carousel style's details panel for a saved session, the same panel
+/// Home's other Carousel rows show: the playlist's name, the saved movie or
+/// episode, where the session stands, its shuffle and repeat, and the saved
+/// item's details and backdrop. Built only from what the cards already hold,
+/// so it asks the server for nothing.
+class ContinuePlaylistPanel extends StatelessWidget {
+  const ContinuePlaylistPanel({
+    super.key,
+    required this.entry,
+    required this.desktopScale,
+    required this.prefs,
+  });
+
+  final ContinuePlaylistEntry entry;
+  final double desktopScale;
+  final UserPreferences prefs;
+
+  /// The saved movie or episode, with an episode's show and number.
+  static String? currentLead(ContinuePlaylistEntry entry) {
+    final item = entry.current;
+    if (item == null || item.name.isEmpty) return null;
+    final series = item.seriesName;
+    if (item.type == 'Episode' && series != null && series.isNotEmpty) {
+      return '$series · ${SimpleInfoRow.episodeLead(item)}';
+    }
+    return item.name;
+  }
+
+  String? _backdropUrl(AggregatedItem? item) {
+    if (item == null || !GetIt.instance.isRegistered<PlaylistSessionPlayback>()) {
+      return null;
+    }
+    // The session's own account's server, never whichever is active.
+    final client = GetIt.instance<PlaylistSessionPlayback>().factory
+        .getClientIfExists(entry.key.server);
+    return client == null ? null : carouselBackdropUrl(item, client.imageApi);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final l10n = AppLocalizations.of(context);
+    final summary = entry.summary;
+    final current = entry.sourceUnavailable ? null : entry.current;
+    final lead = entry.sourceUnavailable
+        ? l10n.playlistUnavailable
+        : summary == null
+        ? l10n.unavailable
+        : currentLead(entry) ?? '';
+    return CarouselPanel(
+      item:
+          current ??
+          AggregatedItem(
+            id: entry.key.playlist,
+            serverId: entry.key.server,
+            rawData: const {'Type': 'Playlist'},
+          ),
+      desktopScale: desktopScale,
+      heading: entry.name,
+      lead: lead,
+      status: _sessionStatus(l10n, entry),
+      progress: current == null ? null : entry.progress,
+      backdropUrl: _backdropUrl(current),
+      ratings: current == null ? null : CarouselPanel.homeRatings(current, prefs),
+      showOverview: !prefs.get(UserPreferences.hideHomeMediaDescription),
+      mediaBadges: [
+        if (entry.offline) l10n.playlistSessionOffline,
+        if (summary != null && summary.shuffled) l10n.shuffle,
+        if (summary?.repeat == 'all') l10n.queueRepeatAll,
+        if (summary?.repeat == 'one') l10n.queueRepeatOne,
       ],
     );
   }

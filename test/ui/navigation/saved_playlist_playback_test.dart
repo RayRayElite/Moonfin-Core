@@ -15,6 +15,7 @@ import 'package:moonfin/playback/playlist_session_model.dart';
 import 'package:moonfin/playback/playlist_session_playback.dart';
 import 'package:moonfin/playback/playlist_session_restore.dart';
 import 'package:moonfin/playback/playlist_session_store.dart';
+import 'package:moonfin/ui/navigation/playback_launcher.dart';
 import 'package:moonfin/ui/navigation/playlist_resume_loading.dart';
 import 'package:moonfin/ui/navigation/saved_playlist_playback.dart';
 import 'package:moonfin/ui/screens/detail/detail_buttons.dart';
@@ -563,5 +564,78 @@ void main() {
       DetailButton.shuffle,
     ];
     expect(DetailButton.resumeBeforeShuffle(arranged), arranged);
+  });
+
+  group('the resume claim while a player opens', () {
+    // Stands in for launchPlayerWhilePreparing: audio starts before its
+    // player opens, video opens first and starts behind it.
+    Future<bool> launcher(PlaybackStarter startPlayback) =>
+        startPlayback(null);
+
+    test('audio holds it until its start settles, then lets it go', () async {
+      var released = 0;
+      final start = Completer<bool>();
+      final launch = launchHoldingResumeClaim(
+        audio: true,
+        release: () => released++,
+        launch: launcher,
+        start: (_) => start.future,
+      );
+      await pumpEventQueue();
+      expect(released, 0, reason: 'a second resume would race this start');
+      start.complete(true);
+      expect(await launch, isTrue);
+      expect(released, greaterThan(0));
+    });
+
+    test('a failed audio start lets it go too', () async {
+      var released = 0;
+      await expectLater(
+        launchHoldingResumeClaim(
+          audio: true,
+          release: () => released++,
+          launch: launcher,
+          start: (_) async => throw StateError('stream'),
+        ),
+        throwsStateError,
+      );
+      expect(released, greaterThan(0));
+    });
+
+    testWidgets('an audio start that never settles lets it go at the cap', (
+      tester,
+    ) async {
+      var released = 0;
+      final start = Completer<bool>();
+      unawaited(
+        launchHoldingResumeClaim(
+          audio: true,
+          release: () => released++,
+          launch: launcher,
+          start: (_) => start.future,
+        ),
+      );
+      await tester.pump(audioResumeClaimCap - const Duration(seconds: 1));
+      expect(released, 0);
+      await tester.pump(const Duration(seconds: 1));
+      expect(released, 1, reason: 'Resume works again while it hangs');
+      start.complete(false);
+      await tester.pump();
+    });
+
+    test('video lets it go before its player opens', () async {
+      var released = 0;
+      var releasedBeforeStart = false;
+      await launchHoldingResumeClaim(
+        audio: false,
+        release: () => released++,
+        launch: (startPlayback) {
+          releasedBeforeStart = released > 0;
+          return startPlayback(null);
+        },
+        start: (_) async => true,
+      );
+      expect(releasedBeforeStart, isTrue);
+    });
   });
 }

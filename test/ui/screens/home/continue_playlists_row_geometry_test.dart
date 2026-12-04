@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/gestures.dart';
 import 'package:flutter/rendering.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:jellyfin_preference/jellyfin_preference.dart';
 import 'package:moonfin/data/models/aggregated_item.dart';
@@ -9,6 +11,8 @@ import 'package:moonfin/preference/preference_constants.dart';
 import 'package:moonfin/preference/user_preferences.dart';
 import 'package:moonfin/ui/navigation/continue_playlists.dart';
 import 'package:moonfin/ui/screens/home/home_screen.dart';
+import 'package:moonfin/ui/widgets/carousel_panel.dart';
+import 'package:moonfin/ui/widgets/home_row_spacing.dart';
 import 'package:moonfin/ui/widgets/media_card.dart';
 import 'package:moonfin/util/platform_detection.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -66,6 +70,8 @@ void main() {
     required bool cardExpansion,
     required List<ContinuePlaylistEntry> entries,
     double gap = 30,
+    UserPreferences? carouselPrefs,
+    ValueNotifier<int>? selected,
   }) async {
     tester.view
       ..physicalSize = const Size(2400, 1800)
@@ -90,6 +96,30 @@ void main() {
                     isRowsV2: isRowsV2,
                     headerControls: controls,
                     gap: gap,
+                    carousel: carouselPrefs != null,
+                  );
+                  final cardsRow = continuePlaylistsCards(
+                    context,
+                    geometry: geometry,
+                    side: side,
+                    cards: entries,
+                    focusColor: Colors.white,
+                    cardExpansion: cardExpansion,
+                    itemSpacing: MediaCard.focusGap(side),
+                    focusNode: rowFocus,
+                    onIndexChanged: (index, entry) {
+                      if (entry != null) selected?.value = index;
+                    },
+                    onHover: selected == null
+                        ? null
+                        : (index) => selected.value = index,
+                    tapSelects: selected == null
+                        ? null
+                        : (index) {
+                            if (selected.value == index) return false;
+                            selected.value = index;
+                            return true;
+                          },
                   );
                   // Home pins every row to its extent, one under the next.
                   return Column(
@@ -104,16 +134,15 @@ void main() {
                           isRowsV2: isRowsV2,
                           showHeaderControls: controls,
                           headerHeight: geometry.header,
-                          child: continuePlaylistsCards(
-                            context,
-                            geometry: geometry,
-                            side: side,
-                            cards: entries,
-                            focusColor: Colors.white,
-                            cardExpansion: cardExpansion,
-                            itemSpacing: MediaCard.focusGap(side),
-                            focusNode: rowFocus,
-                          ),
+                          child: carouselPrefs == null
+                              ? cardsRow
+                              : continuePlaylistsCarouselColumn(
+                                  cardsRow: cardsRow,
+                                  selected: selected!,
+                                  entries: entries,
+                                  desktopScale: 1,
+                                  prefs: carouselPrefs,
+                                ),
                         ),
                       ),
                       homeTitledRowForTest(
@@ -251,6 +280,207 @@ void main() {
       }
     }
   }
+
+  group('Carousel style', () {
+    late UserPreferences prefs;
+
+    setUp(() async {
+      SharedPreferences.setMockInitialValues({});
+      final store = PreferenceStore();
+      await store.init();
+      prefs = UserPreferences(store);
+    });
+
+    void expectPanelFits(
+      WidgetTester tester,
+      ContinuePlaylistsRowGeometry geometry, {
+      required String scenario,
+    }) {
+      final row = tester.getRect(find.byKey(const ValueKey('row')));
+      final nextTitle = tester.getRect(find.text('Next Row'));
+      final cardsBottom = row.top + geometry.header + geometry.cards;
+      final panel = tester.getRect(find.byType(CarouselPanel));
+      expect(geometry.panel, greaterThan(0), reason: scenario);
+      expect(
+        panel.height,
+        moreOrLessEquals(carouselPanelHeight(1), epsilon: 0.01),
+        reason: scenario,
+      );
+      // Under every card's text, then the gap, then the next row's title.
+      expect(
+        panel.top,
+        moreOrLessEquals(cardsBottom + carouselPanelGap(1), epsilon: 0.01),
+        reason: '$scenario: panel top',
+      );
+      expect(
+        panel.bottom,
+        lessThanOrEqualTo(nextTitle.top - geometry.gap + 0.01),
+        reason: '$scenario: panel against the next row',
+      );
+    }
+
+    for (final layout in [
+      InterfaceLayout.desktop,
+      InterfaceLayout.tv,
+      InterfaceLayout.phone,
+    ]) {
+      for (final side in [96.0, 220.0, 320.0]) {
+        for (final textScale in [1.0, 1.5]) {
+          testWidgets(
+            'cards, text and the panel stay inside the row: ${layout.name}, '
+            'side $side, text ×$textScale',
+            (tester) async {
+              PlatformDetection.setInterfaceLayout(layout);
+              final controls = layout == InterfaceLayout.desktop;
+              for (final cardExpansion in [true, false]) {
+                for (final entries in [
+                  [_entry('1', long: true)],
+                  [for (var i = 0; i < 4; i++) _entry('$i', long: i.isEven)],
+                ]) {
+                  final selected = ValueNotifier(0);
+                  addTearDown(selected.dispose);
+                  final scenario =
+                      'expansion $cardExpansion, ${entries.length} cards';
+                  final geometry = await pumpRows(
+                    tester,
+                    side: side,
+                    textScale: textScale,
+                    isRowsV2: true,
+                    controls: controls,
+                    cardExpansion: cardExpansion,
+                    entries: entries,
+                    carouselPrefs: prefs,
+                    selected: selected,
+                  );
+                  expectFits(tester, geometry, entries, scenario: scenario);
+                  expectPanelFits(tester, geometry, scenario: scenario);
+                  rowFocus.requestFocus();
+                  await tester.pumpAndSettle();
+                  expectFits(
+                    tester,
+                    geometry,
+                    entries,
+                    scenario: '$scenario, focused',
+                  );
+                  expectPanelFits(
+                    tester,
+                    geometry,
+                    scenario: '$scenario, focused',
+                  );
+                  rowFocus.unfocus();
+                  await tester.pumpAndSettle();
+                }
+              }
+            },
+          );
+        }
+      }
+    }
+
+    testWidgets('the panel follows the focused card and stays on it', (
+      tester,
+    ) async {
+      PlatformDetection.setInterfaceLayout(InterfaceLayout.desktop);
+      final selected = ValueNotifier(0);
+      addTearDown(selected.dispose);
+      final entries = [for (var i = 0; i < 3; i++) _entry('$i')];
+      await pumpRows(
+        tester,
+        side: 150,
+        textScale: 1,
+        isRowsV2: true,
+        controls: true,
+        cardExpansion: true,
+        entries: entries,
+        carouselPrefs: prefs,
+        selected: selected,
+      );
+      Finder heading(String name) => find.descendant(
+        of: find.byType(CarouselPanel),
+        matching: find.text(name),
+      );
+      expect(heading('Playlist 0'), findsOneWidget);
+      rowFocus.requestFocus();
+      await tester.pumpAndSettle();
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+      await tester.pumpAndSettle();
+      expect(heading('Playlist 1'), findsOneWidget);
+      expect(heading('Playlist 0'), findsNothing);
+      // Leaving the row keeps the last card's details, as other rows do.
+      rowFocus.unfocus();
+      await tester.pumpAndSettle();
+      expect(heading('Playlist 1'), findsOneWidget);
+    });
+
+    testWidgets('the mouse and a first touch show a card in the panel', (
+      tester,
+    ) async {
+      PlatformDetection.setInterfaceLayout(InterfaceLayout.desktop);
+      final selected = ValueNotifier(0);
+      addTearDown(selected.dispose);
+      await pumpRows(
+        tester,
+        side: 150,
+        textScale: 1,
+        isRowsV2: true,
+        controls: true,
+        cardExpansion: true,
+        entries: [for (var i = 0; i < 3; i++) _entry('$i')],
+        carouselPrefs: prefs,
+        selected: selected,
+      );
+      Finder heading(String name) => find.descendant(
+        of: find.byType(CarouselPanel),
+        matching: find.text(name),
+      );
+      final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+      addTearDown(mouse.removePointer);
+      await mouse.addPointer(location: Offset.zero);
+      await mouse.moveTo(
+        tester.getCenter(find.byType(ContinuePlaylistCard).at(2)),
+      );
+      await tester.pumpAndSettle();
+      expect(heading('Playlist 2'), findsOneWidget);
+
+      // A touch on another card shows it rather than resuming it.
+      await tester.tap(find.byType(ContinuePlaylistCard).at(1));
+      await tester.pumpAndSettle();
+      expect(selected.value, 1);
+      expect(heading('Playlist 1'), findsOneWidget);
+    });
+
+    test('it is a Carousel row exactly when Home draws Carousel rows', () async {
+      for (final style in HomeRowsStyle.values) {
+        await prefs.set(UserPreferences.homeRowsStyle, style);
+        expect(
+          continuePlaylistsCarousel(prefs),
+          style == HomeRowsStyle.carousel,
+          reason: style.name,
+        );
+      }
+    });
+
+    testWidgets('no other style reserves or draws the panel', (tester) async {
+      PlatformDetection.setInterfaceLayout(InterfaceLayout.desktop);
+      for (final isRowsV2 in [false, true]) {
+        final geometry = await pumpRows(
+          tester,
+          side: 150,
+          textScale: 1,
+          isRowsV2: isRowsV2,
+          controls: true,
+          cardExpansion: true,
+          entries: [_entry('1')],
+        );
+        expect(geometry.panel, 0);
+        expect(
+          geometry.extent,
+          geometry.header + geometry.cards + geometry.gap,
+        );
+        expect(find.byType(CarouselPanel), findsNothing);
+      }
+    });
+  });
 
   testWidgets('the title takes exactly the room the row keeps for it', (
     tester,
@@ -429,12 +659,61 @@ void main() {
       'Modern and Carousel at their default padding never go negative',
       () async {
         // Their -40 at the default is what overlapped the next row's title.
-        for (final style in [HomeRowsStyle.v2, HomeRowsStyle.carousel]) {
-          expect(await gapFor(InterfaceLayout.desktop, style), 30);
-          expect(await gapFor(InterfaceLayout.desktop, style, scale: 1.5), 45);
+        expect(await gapFor(InterfaceLayout.desktop, HomeRowsStyle.v2), 30);
+        expect(
+          await gapFor(InterfaceLayout.desktop, HomeRowsStyle.v2, scale: 1.5),
+          45,
+        );
+        for (final scale in [1.0, 1.5]) {
+          final carousel = await gapFor(
+            InterfaceLayout.desktop,
+            HomeRowsStyle.carousel,
+            scale: scale,
+          );
+          expect(carousel, greaterThan(30 * scale));
         }
       },
     );
+
+    test('Carousel adds what its other rows add for their panel', () async {
+      for (final layout in [
+        InterfaceLayout.desktop,
+        InterfaceLayout.tv,
+        InterfaceLayout.phone,
+      ]) {
+        for (final padding in [400, 460]) {
+          for (final scale in [1.0, 1.5]) {
+            final modern = await gapFor(
+              layout,
+              HomeRowsStyle.v2,
+              modernPadding: padding,
+              scale: scale,
+            );
+            final carousel = await gapFor(
+              layout,
+              HomeRowsStyle.carousel,
+              modernPadding: padding,
+              scale: scale,
+            );
+            expect(
+              carousel - modern,
+              moreOrLessEquals(
+                carouselRowPadding(prefs, scale) - modernRowPadding(prefs),
+                epsilon: 0.001,
+              ),
+              reason: '${layout.name}, padding $padding, ×$scale',
+            );
+          }
+        }
+        // Expanded rows keep no row padding in any style. Phones have no
+        // Expanded Rows.
+        if (layout == InterfaceLayout.phone) continue;
+        expect(
+          await gapFor(layout, HomeRowsStyle.carousel, expanded: true),
+          await gapFor(layout, HomeRowsStyle.v2, expanded: true),
+        );
+      }
+    });
 
     test('Modern padding raised above its default adds room', () async {
       expect(

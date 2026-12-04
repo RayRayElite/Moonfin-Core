@@ -6,7 +6,7 @@ import 'package:collection/collection.dart';
 import 'package:flutter/gestures.dart';
 
 import 'package:flutter/foundation.dart'
-    show kIsWeb, listEquals, visibleForTesting;
+    show ValueListenable, kIsWeb, listEquals, visibleForTesting;
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
@@ -165,6 +165,7 @@ typedef ContinuePlaylistsRowGeometry = ({
   double header,
   double headroom,
   double cards,
+  double panel,
   double gap,
   double extent,
 });
@@ -211,6 +212,8 @@ ContinuePlaylistsRowGeometry continuePlaylistsRowGeometry(
   required bool isRowsV2,
   required bool headerControls,
   required double gap,
+  bool carousel = false,
+  double desktopScale = 1,
 }) {
   final header = _titledRowHeaderHeight(
     context,
@@ -231,12 +234,17 @@ ContinuePlaylistsRowGeometry continuePlaylistsRowGeometry(
         aspectRatio: _kContinuePlaylistsAspect,
       ) +
       5;
+  // The Carousel style's details panel, under the cards as on its other rows.
+  final panel = carousel
+      ? carouselPanelGap(desktopScale) + carouselPanelHeight(desktopScale)
+      : 0.0;
   return (
     header: header,
     headroom: headroom,
     cards: cards,
+    panel: panel,
     gap: gap,
-    extent: header + cards + gap,
+    extent: header + cards + panel + gap,
   );
 }
 
@@ -252,10 +260,13 @@ double continuePlaylistsRowGap({
   required double classicPadding,
   required double modernPaddingAboveDefault,
   double focusedRowShift = 0,
+  double carouselPadding = 0,
 }) {
   var gap = 10 * scale;
   if (!expanded) {
-    gap += isRowsV2 ? 20 * scale + modernPaddingAboveDefault : classicPadding;
+    gap += isRowsV2
+        ? 20 * scale + modernPaddingAboveDefault + carouselPadding
+        : classicPadding;
   }
   return gap + focusedRowShift;
 }
@@ -266,6 +277,17 @@ bool _homeRowInfoOverlayShown(UserPreferences prefs) {
   if (prefs.get(UserPreferences.homeRowsStyle).usesModernCards) return false;
   return prefs.get(UserPreferences.homeRowInfoOverlay);
 }
+
+/// Whether Continue Playlists draws the Carousel panel under its cards, as
+/// [isHomeRowCarousel] decides for Home's other rows.
+bool continuePlaylistsCarousel(UserPreferences prefs) =>
+    isHomeRowCarousel(_continuePlaylistsRow, prefs);
+
+const _continuePlaylistsRow = HomeRow(
+  id: 'continuePlaylists',
+  title: '',
+  rowType: HomeRowType.continuePlaylists,
+);
 
 /// [continuePlaylistsRowGap] as Home's settings and this device have it.
 @visibleForTesting
@@ -293,6 +315,10 @@ double continuePlaylistsHomeRowGap(
         PlatformDetection.isTV && !expanded && !_homeRowInfoOverlayShown(prefs)
         ? _ContentRowsState._focusedRowExtraSpacing
         : 0,
+    // What [carouselRowPadding] adds over a Modern row's padding.
+    carouselPadding: continuePlaylistsCarousel(prefs)
+        ? carouselRowPadding(prefs, scale) - modernRowPadding(prefs)
+        : 0,
   );
 }
 
@@ -312,7 +338,9 @@ Widget continuePlaylistsCards(
   String hubKey = 'home_continuePlaylists',
   ScrollController? controller,
   FocusNode? focusNode,
-  VoidCallback? onIndexChanged,
+  void Function(int index, ContinuePlaylistEntry? entry)? onIndexChanged,
+  ValueChanged<int>? onHover,
+  bool Function(int index)? tapSelects,
   ValueChanged<bool>? onFocusChange,
   LockedFocusVerticalNav? onVerticalNavigation,
   VoidCallback? onLeftEdge,
@@ -323,6 +351,12 @@ Widget continuePlaylistsCards(
         ? showSavedPlaylistPlayback(context)
         : openContinuePlaylist(context, entry),
   );
+  // A touch on a card the Carousel panel isn't showing shows it first, as on
+  // Home's other Carousel rows; the next touch resumes.
+  void tap(int index, ContinuePlaylistEntry? entry) {
+    if (entry != null && (tapSelects?.call(index) ?? false)) return;
+    open(entry);
+  }
   void options(ContinuePlaylistEntry? entry) {
     if (entry != null) {
       unawaited(showContinuePlaylistEntryActions(context, entry));
@@ -347,11 +381,11 @@ Widget continuePlaylistsCards(
       20,
       5,
     ),
-    onIndexChanged: (_, _) => onIndexChanged?.call(),
+    onIndexChanged: onIndexChanged,
     onFocusChange: onFocusChange,
     onVerticalNavigation: onVerticalNavigation,
     onLeftEdge: onLeftEdge,
-    onTap: (_, entry) => open(entry),
+    onTap: tap,
     onLongPress: (_, entry) => options(entry),
     itemBuilder: (ctx, entry, idx, isFocused) => Align(
       alignment: Alignment.bottomCenter,
@@ -373,12 +407,64 @@ Widget continuePlaylistsCards(
               focused: isFocused,
               focusColor: focusColor,
               cardFocusExpansion: cardExpansion,
-              onTap: () => open(entry),
+              onTap: () => tap(idx, entry),
               onLongPress: () => options(entry),
+              onHoverStart: onHover == null ? null : () => onHover(idx),
             ),
     ),
   );
 }
+
+/// Continue Playlists' [cardsRow] with the Carousel panel under it, placed
+/// as Home's other Carousel rows place theirs. The panel shows the entry at
+/// [selected], which keeps the last card focused, hovered or touched.
+@visibleForTesting
+Widget continuePlaylistsCarouselColumn({
+  required Widget cardsRow,
+  required ValueListenable<int> selected,
+  required List<ContinuePlaylistEntry> entries,
+  required double desktopScale,
+  required UserPreferences prefs,
+  Duration transition = Duration.zero,
+}) => Column(
+  crossAxisAlignment: CrossAxisAlignment.stretch,
+  mainAxisSize: MainAxisSize.min,
+  children: [
+    cardsRow,
+    SizedBox(height: carouselPanelGap(desktopScale)),
+    Padding(
+      padding: const EdgeInsets.fromLTRB(
+        _ContentRowsState._kHomeRowLabelInset,
+        0,
+        _ContentRowsState._kHomeRowTrailingInset,
+        0,
+      ),
+      child: SizedBox(
+        height: carouselPanelHeight(desktopScale),
+        child: ValueListenableBuilder<int>(
+          valueListenable: selected,
+          builder: (context, index, _) {
+            if (entries.isEmpty) return const SizedBox.shrink();
+            final entry = entries[index.clamp(0, entries.length - 1)];
+            return AnimatedSwitcher(
+              duration: transition,
+              layoutBuilder: (current, previous) => Stack(
+                fit: StackFit.expand,
+                children: [...previous, ?current],
+              ),
+              child: ContinuePlaylistPanel(
+                key: ValueKey(entry.key.playlist),
+                entry: entry,
+                desktopScale: desktopScale,
+                prefs: prefs,
+              ),
+            );
+          },
+        ),
+      ),
+    ),
+  ],
+);
 
 /// A Home row title over [child], laid out as Home does, for tests that
 /// measure rows.
@@ -6149,6 +6235,8 @@ class _ContentRowsState extends State<_ContentRows>
     isRowsV2: _isHomeRowsStyleV2(),
     headerControls: _showsTitledRowControls(true),
     gap: continuePlaylistsHomeRowGap(prefs, scale: _desktopUiScaleFactor()),
+    carousel: continuePlaylistsCarousel(prefs),
+    desktopScale: _desktopUiScaleFactor(),
   );
 
   /// Saved playlist sessions, most recently played first. Choosing a card
@@ -6172,14 +6260,8 @@ class _ContentRowsState extends State<_ContentRows>
       ...shown,
       if (all.length > shown.length) null,
     ];
-    return _buildTitledRow(
-      key: _rowContainerKey(rowIndex),
-      title: AppLocalizations.of(context).continuePlaylists,
-      rowIndex: rowIndex,
-      hasItems: cards.isNotEmpty,
-      height: geometry.cards,
-      headerHeight: geometry.header,
-      child: continuePlaylistsCards(
+    final carousel = geometry.panel > 0;
+    final cardsRow = continuePlaylistsCards(
         context,
         geometry: geometry,
         side: side,
@@ -6191,7 +6273,22 @@ class _ContentRowsState extends State<_ContentRows>
         rowKey: _rowKey(rowIndex),
         hubKey: _hubKeyForRow(row),
         controller: _rowHorizontalController(rowIndex),
-        onIndexChanged: () => _onHomeRowTileFocused(null),
+        onIndexChanged: (index, entry) {
+          _onHomeRowTileFocused(null);
+          // See All leaves the panel on the last session shown.
+          if (carousel && entry != null) _carouselIndex(row.id).value = index;
+        },
+        onHover: carousel
+            ? (index) => _carouselIndex(row.id).value = index
+            : null,
+        tapSelects: carousel && PlatformDetection.useMobileUi
+            ? (index) {
+                final selected = _carouselIndex(row.id);
+                if (selected.value == index) return false;
+                selected.value = index;
+                return true;
+              }
+            : null,
         onFocusChange: (has) => _onRowFocusTracked(rowIndex, has),
         onVerticalNavigation: (isUp) => _onRowVerticalNavigation(
           rowIndex: rowIndex,
@@ -6199,7 +6296,26 @@ class _ContentRowsState extends State<_ContentRows>
           isUp: isUp,
         ),
         onLeftEdge: _onRowLeftEdge,
-      ),
+      );
+    return _buildTitledRow(
+      key: _rowContainerKey(rowIndex),
+      title: AppLocalizations.of(context).continuePlaylists,
+      rowIndex: rowIndex,
+      hasItems: cards.isNotEmpty,
+      height: geometry.cards + geometry.panel,
+      headerHeight: geometry.header,
+      child: carousel
+          ? continuePlaylistsCarouselColumn(
+              cardsRow: cardsRow,
+              selected: _carouselIndex(row.id),
+              entries: shown,
+              desktopScale: _desktopUiScaleFactor(),
+              prefs: widget.prefs,
+              transition: widget.prefs
+                  .get(UserPreferences.modernCardTransitionSpeed)
+                  .duration,
+            )
+          : cardsRow,
     );
   }
 

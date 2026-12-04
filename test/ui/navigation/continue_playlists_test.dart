@@ -16,6 +16,12 @@ import 'package:moonfin/playback/playlist_session_restore.dart';
 import 'package:moonfin/playback/playlist_session_store.dart';
 import 'package:moonfin/ui/navigation/continue_playlists.dart';
 import 'package:moonfin/ui/navigation/saved_playlist_playback.dart';
+import 'package:moonfin/preference/user_preferences.dart';
+import 'package:moonfin/ui/widgets/bounded_network_image.dart';
+import 'package:moonfin/ui/widgets/carousel_panel.dart';
+import 'package:moonfin/util/platform_detection.dart';
+import 'package:jellyfin_preference/jellyfin_preference.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:playback_core/playback_core.dart';
 import 'package:server_core/server_core.dart';
 
@@ -37,12 +43,30 @@ class _Items extends Fake implements ItemsApi {
       'Type': 'Episode',
       'SeriesName': 'Show',
       'RunTimeTicks': _tenMinutes,
+      'ParentIndexNumber': 1,
+      'IndexNumber': 2,
+      'Overview': 'Where it all begins.',
+      'Genres': ['Drama'],
+      'ProductionYear': 2020,
+      'BackdropImageTags': ['bt'],
     },
     'b': {'Id': 'b', 'Name': 'Film', 'Type': 'Movie'},
   };
   final gone = <String>{};
   final batches = <List<String>>[];
+  final batchFields = <String?>[];
   var playlistChecks = 0;
+  var singleLookups = 0;
+
+  @override
+  Future<Map<String, dynamic>> getItem(
+    String itemId, {
+    String? fields,
+    String? mediaSourceId,
+  }) async {
+    singleLookups++;
+    return known[itemId] ?? {'Id': itemId};
+  }
 
   @override
   Future<Map<String, dynamic>> getPlaylistItems(
@@ -68,6 +92,7 @@ class _Items extends Fake implements ItemsApi {
     if (invocation.memberName == #getItems) {
       final ids = invocation.namedArguments[#ids] as List<String>?;
       batches.add([...?ids]);
+      batchFields.add(invocation.namedArguments[#fields] as String?);
       return Future.value({
         'Items': [
           for (final id in ids ?? const <String>[])
@@ -87,6 +112,14 @@ class _Images extends Fake implements ImageApi {
     int? maxHeight,
     String? tag,
   }) => 'https://images.test/$itemId?tag=$tag';
+
+  @override
+  String getBackdropImageUrl(
+    String itemId, {
+    int? maxWidth,
+    int? index,
+    String? tag,
+  }) => 'https://images.test/backdrop/$itemId?tag=$tag';
 }
 
 class _Client extends Fake implements MediaServerClient {
@@ -339,6 +372,183 @@ void main() {
     expect(find.byIcon(Icons.repeat), findsOneWidget);
     expect(find.byTooltip('Shuffle'), findsOneWidget);
     expect(find.byTooltip('Repeat: all'), findsOneWidget);
+  });
+
+  group('Carousel panel', () {
+    late UserPreferences prefs;
+
+    setUp(() async {
+      SharedPreferences.setMockInitialValues({});
+      final preferenceStore = PreferenceStore();
+      await preferenceStore.init();
+      prefs = UserPreferences(preferenceStore);
+      PlatformDetection.setInterfaceLayout(InterfaceLayout.desktop);
+    });
+
+    tearDown(
+      () => PlatformDetection.setInterfaceLayout(InterfaceLayout.automatic),
+    );
+
+    Future<void> pumpPanel(
+      WidgetTester tester,
+      ContinuePlaylistEntry entry,
+    ) async {
+      tester.view
+        ..physicalSize = const Size(1600, 900)
+        ..devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      await tester.pumpWidget(
+        app(
+          Center(
+            child: SizedBox(
+              width: 1400,
+              height: carouselPanelHeight(1),
+              child: ContinuePlaylistPanel(
+                entry: entry,
+                desktopScale: 1,
+                prefs: prefs,
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+    }
+
+    Finder inPanel(Finder finder) =>
+        find.descendant(of: find.byType(CarouselPanel), matching: finder);
+
+    Future<ContinuePlaylistEntry> morning(WidgetTester tester) async {
+      final model = ContinuePlaylists();
+      addTearDown(model.dispose);
+      await tester.runAsync(model.refresh);
+      return model.entries.singleWhere((e) => e.key.playlist == 'p1');
+    }
+
+    testWidgets('describes the session from the one batched request', (
+      tester,
+    ) async {
+      final entry = await morning(tester);
+      await pumpPanel(tester, entry);
+
+      expect(inPanel(find.text('Morning')), findsOneWidget);
+      expect(inPanel(find.text('Show · S1:E2 - Pilot')), findsOneWidget);
+      expect(inPanel(find.text('2 of 3 · 10m left')), findsOneWidget);
+      expect(inPanel(find.text('Shuffle')), findsOneWidget);
+      expect(inPanel(find.text('Repeat: all')), findsOneWidget);
+      expect(inPanel(find.text('2020')), findsOneWidget);
+      expect(inPanel(find.text('Drama')), findsOneWidget);
+      expect(inPanel(find.text('Where it all begins.')), findsOneWidget);
+      final bar = tester.widget<LinearProgressIndicator>(
+        inPanel(find.byType(LinearProgressIndicator)),
+      );
+      expect(bar.value, closeTo(5000 / 600000, 1e-6));
+      final backdrop = tester.widget<BoundedNetworkImage>(
+        inPanel(find.byType(BoundedNetworkImage)),
+      );
+      expect(backdrop.imageUrl, 'https://images.test/backdrop/a?tag=bt');
+
+      // Everything came from the cards' one request; the panel asked for
+      // nothing more.
+      expect(client.itemsApi.batches, hasLength(1));
+      expect(
+        client.itemsApi.batchFields.single!.split(','),
+        containsAll(<String>[
+          'Overview',
+          'Genres',
+          'BackdropImageTags',
+          'ParentBackdropImageTags',
+        ]),
+      );
+      expect(client.itemsApi.singleLookups, 0);
+      expect(client.itemsApi.playlistChecks, 0);
+    });
+
+    testWidgets('repeat one and an offline session show as pills', (
+      tester,
+    ) async {
+      final entry = await morning(tester);
+      final summary = entry.summary!;
+      await pumpPanel(
+        tester,
+        ContinuePlaylistEntry(
+          key: entry.key,
+          updatedAt: entry.updatedAt,
+          summary: PlaylistSessionSummary(
+            playlistName: summary.playlistName,
+            currentItemId: summary.currentItemId,
+            position: summary.position,
+            total: summary.total,
+            positionMs: summary.positionMs,
+            shuffled: false,
+            repeat: 'one',
+          ),
+          playlist: entry.playlist,
+          current: entry.current,
+          offline: true,
+        ),
+      );
+      expect(inPanel(find.text('Offline')), findsOneWidget);
+      expect(inPanel(find.text('Repeat: one')), findsOneWidget);
+      expect(inPanel(find.text('Shuffle')), findsNothing);
+    });
+
+    testWidgets('a deleted playlist shows only its saved name and place', (
+      tester,
+    ) async {
+      client.itemsApi.gone.add('p1');
+      final entry = await morning(tester);
+      expect(entry.sourceUnavailable, isTrue);
+      await pumpPanel(tester, entry);
+      expect(inPanel(find.text('Morning')), findsOneWidget);
+      expect(inPanel(find.text('Playlist unavailable')), findsOneWidget);
+      // Its saved place still shows, as on its card.
+      expect(inPanel(find.text('2 of 3 · 10m left')), findsOneWidget);
+      expect(inPanel(find.byType(BoundedNetworkImage)), findsNothing);
+      expect(inPanel(find.text('Where it all begins.')), findsNothing);
+    });
+
+    testWidgets('an unreadable session says so and nothing else', (
+      tester,
+    ) async {
+      await pumpPanel(
+        tester,
+        ContinuePlaylistEntry(
+          key: (server: 's', user: 'u', playlist: 'p9'),
+          updatedAt: DateTime(2026, 12, 4),
+          summary: null,
+        ),
+      );
+      expect(inPanel(find.text('p9')), findsOneWidget);
+      expect(inPanel(find.text('Unavailable')), findsOneWidget);
+      expect(inPanel(find.byType(LinearProgressIndicator)), findsNothing);
+      expect(inPanel(find.byType(BoundedNetworkImage)), findsNothing);
+    });
+
+    testWidgets('a session on another server gets no backdrop', (
+      tester,
+    ) async {
+      final entry = await morning(tester);
+      await pumpPanel(
+        tester,
+        ContinuePlaylistEntry(
+          key: (server: 'other', user: 'u', playlist: 'p1'),
+          updatedAt: entry.updatedAt,
+          summary: entry.summary,
+          current: entry.current,
+        ),
+      );
+      expect(inPanel(find.text('Morning')), findsOneWidget);
+      expect(inPanel(find.byType(BoundedNetworkImage)), findsNothing);
+    });
+
+    testWidgets('Hide Media Description hides the synopsis', (tester) async {
+      await prefs.set(UserPreferences.hideHomeMediaDescription, true);
+      final entry = await morning(tester);
+      await pumpPanel(tester, entry);
+      expect(inPanel(find.text('Show · S1:E2 - Pilot')), findsOneWidget);
+      expect(inPanel(find.text('Where it all begins.')), findsNothing);
+    });
   });
 
   testWidgets('the library section hides while there is nothing to continue', (
