@@ -2,10 +2,13 @@ import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart' hide RepeatMode;
+import 'package:flutter/services.dart';
 import 'package:playback_core/playback_core.dart';
 
 import '../../../data/models/aggregated_item.dart';
 import '../../../l10n/app_localizations.dart';
+import '../../../util/focus/dpad_keys.dart';
+import '../../widgets/overlay_sheet.dart';
 import 'player_media_row.dart';
 import 'queue_artwork.dart';
 
@@ -54,11 +57,33 @@ class VideoQueuePanel extends StatefulWidget {
 
 enum _QueueEditAction { up, down, remove }
 
+// MenuAnchor does not call onClose when a lazy row is disposed.
+class _QueueMenuLifetime extends StatefulWidget {
+  const _QueueMenuLifetime({required this.onDispose, required this.child});
+  final VoidCallback onDispose;
+  final Widget child;
+
+  @override
+  State<_QueueMenuLifetime> createState() => _QueueMenuLifetimeState();
+}
+
+class _QueueMenuLifetimeState extends State<_QueueMenuLifetime> {
+  @override
+  void dispose() {
+    widget.onDispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => widget.child;
+}
+
 class _VideoQueuePanelState extends State<VideoQueuePanel> {
   static const _rowExtent = 130.0;
   final _rowFocus = <Object, FocusNode>{};
-  final _menus = <Object, GlobalKey<PopupMenuButtonState<_QueueEditAction>>>{};
+  final _menus = <Object, MenuController>{};
   Object? _initialOccurrence;
+  Object? _openMenuOccurrence;
   bool _editing = false;
   bool _initialFocusClaimed = false;
   bool get _canEdit => _canChangeModes && (widget.canEdit?.call() ?? true) &&
@@ -79,7 +104,9 @@ class _VideoQueuePanelState extends State<VideoQueuePanel> {
     super.initState();
     _initialIndex = widget.queue.currentIndex;
     _initialOccurrence = widget.queue.currentOccurrenceIdentity;
+    widget.navigationChanges?.addListener(_closeMenus);
     _queueChanges = widget.queue.queueChangedStream.listen((_) {
+      _closeMenus();
       if (mounted && _failed) setState(() => _failed = false);
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (!mounted) return;
@@ -93,12 +120,29 @@ class _VideoQueuePanelState extends State<VideoQueuePanel> {
     WidgetsBinding.instance.addPostFrameCallback((_) => _initialFocusClaimed = true);
     _scroll = ScrollController(
       initialScrollOffset: _initialIndex < 0 ? 0 : _initialIndex * _rowExtent,
-    );
+    )..addListener(_closeMenus);
+  }
+
+  void _closeMenus() {
+    for (final menu in _menus.values) {
+      if (menu.isOpen) menu.close();
+    }
+  }
+
+  @override
+  void didUpdateWidget(covariant VideoQueuePanel oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.navigationChanges != widget.navigationChanges) {
+      oldWidget.navigationChanges?.removeListener(_closeMenus);
+      widget.navigationChanges?.addListener(_closeMenus);
+    }
+    if (!_isEditing) _closeMenus();
   }
 
   @override
   void dispose() {
     _queueChanges?.cancel();
+    widget.navigationChanges?.removeListener(_closeMenus);
     _scroll.dispose();
     for (final node in _rowFocus.values) {
       node.dispose();
@@ -204,7 +248,10 @@ class _VideoQueuePanelState extends State<VideoQueuePanel> {
         key: const ValueKey('queue-edit'), style: style(_isEditing),
         tooltip: _isEditing ? l10n.done : l10n.edit,
         icon: Icon(_isEditing ? Icons.done : Icons.edit), isSelected: _isEditing,
-        onPressed: _isEditing || _canEdit ? () => setState(() => _editing = !_isEditing) : null,
+        onPressed: _isEditing || _canEdit ? () {
+          _closeMenus();
+          setState(() => _editing = !_isEditing);
+        } : null,
       ),
       IconButton(
         key: const ValueKey('queue-shuffle'), style: style(widget.queue.isShuffled),
@@ -290,7 +337,7 @@ class _VideoQueuePanelState extends State<VideoQueuePanel> {
       final item = raw is AggregatedItem ? raw : AggregatedItem(
         id: raw is Map<String, dynamic> ? raw['Id']?.toString() ?? '' : '', serverId: '',
         rawData: raw is Map<String, dynamic> ? raw : const {});
-      final menu = _menus.putIfAbsent(entry.identity, () => GlobalKey<PopupMenuButtonState<_QueueEditAction>>());
+      final menu = _menus.putIfAbsent(entry.identity, MenuController.new);
       final card = PlayerMediaRow(
         key: ValueKey('queue-item-$index'), focusableWhenDisabled: true,
         item: item, imageUrl: _imageUrl(raw), cacheManager: queueArtworkCacheManager,
@@ -300,7 +347,7 @@ class _VideoQueuePanelState extends State<VideoQueuePanel> {
         thumbnailWidth: (width * .25).clamp(_isEditing ? 64.0 : 80.0, _isEditing ? 120.0 : 160.0),
         focusNode: _rowFocus.putIfAbsent(entry.identity, () => FocusNode(debugLabel: 'Queue occurrence $index')),
         autofocus: !_initialFocusClaimed && identical(entry.identity, _initialOccurrence),
-        onSelect: _isEditing ? (_canEdit ? () => menu.currentState?.showButtonMenu() : null)
+        onSelect: _isEditing ? (_canEdit ? () => menu.open() : null)
             : (!_canNavigate ? null : () => _select(index, raw, epoch)),
       );
       return Row(key: ObjectKey(entry.identity), children: [Expanded(child: card),
@@ -308,17 +355,8 @@ class _VideoQueuePanelState extends State<VideoQueuePanel> {
           ReorderableDragStartListener(index: index, enabled: _canEdit,
             child: Tooltip(message: l10n.queueDragToMove,
               child: SizedBox(height: 40, child: Icon(Icons.drag_handle, color: _canEdit ? Colors.white70 : Colors.white38)))),
-          SizedBox(key: ValueKey(entry.identity), child: PopupMenuButton<_QueueEditAction>(
-            key: menu, enabled: _canEdit, tooltip: l10n.queueEntryActions,
-            icon: const Icon(Icons.more_vert, color: Colors.white),
-            itemBuilder: (_) => [
-              PopupMenuItem(value: _QueueEditAction.up, enabled: _canEdit && index > 0, child: Text(l10n.moveUp)),
-              PopupMenuItem(value: _QueueEditAction.down, enabled: _canEdit && index < entries.length - 1, child: Text(l10n.moveDown)),
-              PopupMenuItem(value: _QueueEditAction.remove,
-                enabled: _canEdit && !identical(entry.identity, widget.queue.currentOccurrenceIdentity),
-                child: Text(identical(entry.identity, widget.queue.currentOccurrenceIdentity) ? l10n.queueCurrentCannotRemove : l10n.remove)),
-            ],
-            onSelected: (action) {
+          SizedBox(key: ValueKey(entry.identity), child: Builder(builder: (context) {
+            void select(_QueueEditAction action) {
               if (action == _QueueEditAction.remove) {
                 unawaited(_edit(() => widget.onRemove!(entry.identity, revision), entry.identity, revision, removedIndex: index));
               } else {
@@ -327,8 +365,53 @@ class _VideoQueuePanelState extends State<VideoQueuePanel> {
                 final anchor = anchorIndex >= entries.length ? null : entries[anchorIndex].identity;
                 unawaited(_edit(() => widget.onMove!(entry.identity, anchor, revision), entry.identity, revision));
               }
-            },
-          )),
+            }
+            Widget menuItem(Widget child) => Focus(
+              canRequestFocus: false, skipTraversal: true,
+              onKeyEvent: (_, event) {
+                if (!event.logicalKey.isBackKey) return KeyEventResult.ignored;
+                if (event is KeyDownEvent) {
+                  DialogBackSuppressor.markDismissed();
+                  menu.close();
+                  final node = _rowFocus[entry.identity];
+                  if (node?.context?.mounted == true) node!.requestFocus();
+                }
+                return KeyEventResult.handled;
+              },
+              child: child,
+            );
+            return _QueueMenuLifetime(
+              onDispose: () {
+                WidgetsBinding.instance.addPostFrameCallback((_) {
+                  if (mounted && identical(_openMenuOccurrence, entry.identity) && !menu.isOpen) {
+                    setState(() => _openMenuOccurrence = null);
+                  }
+                });
+              },
+              child: MenuAnchor(
+              controller: menu, consumeOutsideTap: true,
+              onOpen: () => setState(() => _openMenuOccurrence = entry.identity),
+              onClose: () {
+                if (mounted && identical(_openMenuOccurrence, entry.identity)) {
+                  setState(() => _openMenuOccurrence = null);
+                }
+              },
+              menuChildren: [
+                menuItem(MenuItemButton(autofocus: index > 0, onPressed: _canEdit && index > 0 ? () => select(_QueueEditAction.up) : null,
+                  child: Text(l10n.moveUp))),
+                menuItem(MenuItemButton(autofocus: index == 0 && entries.length > 1, onPressed: _canEdit && index < entries.length - 1 ? () => select(_QueueEditAction.down) : null,
+                  child: Text(l10n.moveDown))),
+                menuItem(MenuItemButton(
+                  onPressed: _canEdit && !identical(entry.identity, widget.queue.currentOccurrenceIdentity)
+                      ? () => select(_QueueEditAction.remove) : null,
+                  child: Text(identical(entry.identity, widget.queue.currentOccurrenceIdentity) ? l10n.queueCurrentCannotRemove : l10n.remove))),
+              ],
+              builder: (context, controller, _) => IconButton(
+                tooltip: l10n.queueEntryActions, icon: const Icon(Icons.more_vert, color: Colors.white),
+                onPressed: _canEdit ? () => controller.isOpen ? controller.close() : controller.open() : null,
+              ),
+            ));
+          })),
         ])),
       ]);
     }
@@ -377,7 +460,15 @@ class _VideoQueuePanelState extends State<VideoQueuePanel> {
   }
 
   @override
-  Widget build(BuildContext context) => ListenableBuilder(
+  Widget build(BuildContext context) => PopScope(
+    canPop: !_isEditing || _openMenuOccurrence == null,
+    onPopInvokedWithResult: (didPop, _) {
+      if (didPop || _openMenuOccurrence == null) return;
+      final node = _rowFocus[_openMenuOccurrence];
+      _closeMenus();
+      if (node?.context?.mounted == true) node!.requestFocus();
+    },
+    child: ListenableBuilder(
     listenable: Listenable.merge([widget.navigationChanges]),
     builder: (context, _) => StreamBuilder<void>(
       stream: widget.queue.queueChangedStream,
@@ -466,6 +557,7 @@ class _VideoQueuePanelState extends State<VideoQueuePanel> {
           },
         );
       },
+    ),
     ),
   );
 }

@@ -8318,6 +8318,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
     _queuePanelOpen = true;
     final opening = ++_queuePanelGeneration;
     final revision = _queue.revision;
+    var openingValidated = false;
     unawaited(() async {
       try {
         await showStyledPlayerDialog<void>(
@@ -8329,12 +8330,13 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
           builder: (dialogCtx) {
             final route = ModalRoute.of(dialogCtx);
             if (!mounted || opening != _queuePanelGeneration ||
-                revision != _queue.revision || !_queueButtonEligible) {
+                (!openingValidated && revision != _queue.revision) || !_queueButtonEligible) {
               WidgetsBinding.instance.addPostFrameCallback((_) {
                 if (route?.isActive == true) route!.navigator?.removeRoute(route);
               });
               return const SizedBox.shrink();
             }
+            openingValidated = true;
             _queuePanelRoute = route;
             final queueL10n = AppLocalizations.of(dialogCtx);
             return StreamBuilder<void>(

@@ -13,6 +13,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:moonfin/data/models/aggregated_item.dart';
 import 'package:moonfin/l10n/app_localizations.dart';
 import 'package:moonfin/ui/screens/playback/video_queue_panel.dart';
+import 'package:moonfin/ui/widgets/track_selector_dialog.dart';
 import 'package:playback_core/playback_core.dart';
 
 AggregatedItem movie(String id, String name) => AggregatedItem(
@@ -69,6 +70,204 @@ Widget host(
 );
 
 void main() {
+  testWidgets('an open row menu is dismissed if its lazy anchor leaves the list', (tester) async {
+    final queue = QueueService()..setQueue([for (var i = 0; i < 40; i++) movie('$i', 'Item $i')]);
+    addTearDown(queue.dispose);
+    await tester.pumpWidget(host(queue,
+      move: (id, anchor, revision) => queue.moveOccurrence(id, before: anchor, expectedRevision: revision),
+      remove: (id, revision) => queue.removeOccurrence(id, expectedRevision: revision)));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('queue-edit')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(ValueKey<Object>(queue.occurrences[1].identity)));
+    final controller = tester.widget<RawScrollbar>(find.byKey(const ValueKey('queue-scrollbar'))).controller!;
+    controller.jumpTo(controller.position.maxScrollExtent);
+    await tester.pumpAndSettle();
+    expect(find.text('Move Up'), findsNothing);
+    expect(find.byType(ReorderableListView), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  for (final backKey in [LogicalKeyboardKey.escape, LogicalKeyboardKey.goBack,
+      LogicalKeyboardKey.browserBack, LogicalKeyboardKey.gameButtonB, LogicalKeyboardKey.backspace, null]) {
+  testWidgets('menu Back closes only the menu in the player dialog: $backKey', (tester) async {
+    final queue = QueueService()..setQueue([movie('a', 'A'), movie('b', 'B')]);
+    addTearDown(queue.dispose);
+    await tester.pumpWidget(MaterialApp(
+      localizationsDelegates: AppLocalizations.localizationsDelegates,
+      supportedLocales: AppLocalizations.supportedLocales,
+      home: Builder(builder: (context) => Scaffold(body: TextButton(
+        onPressed: () => showStyledPlayerDialog<void>(context, title: 'Playback queue', showCancel: true,
+          builder: (_) => VideoQueuePanel(queue: queue,
+            onMove: (id, anchor, revision) => queue.moveOccurrence(id, before: anchor, expectedRevision: revision),
+            onRemove: (id, revision) => queue.removeOccurrence(id, expectedRevision: revision),
+            onSelect: (_) async => true, onNext: () async => true, onPrevious: () async => true)),
+        child: const Text('Open')))),
+    ));
+    await tester.tap(find.text('Open'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('queue-edit')));
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.byKey(ValueKey<Object>(queue.occurrences[1].identity)));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(ValueKey<Object>(queue.occurrences[1].identity)));
+    await tester.pumpAndSettle();
+    expect(find.text('Move Up'), findsOneWidget);
+    if (backKey == null) {
+      await tester.binding.handlePopRoute();
+    } else if (backKey == LogicalKeyboardKey.goBack || backKey == LogicalKeyboardKey.browserBack) {
+      await tester.sendKeyEvent(backKey, physicalKey: PhysicalKeyboardKey.escape, platform: 'web');
+    } else {
+      await tester.sendKeyEvent(backKey);
+    }
+    await tester.pumpAndSettle();
+    expect(find.text('Move Up'), findsNothing);
+    expect(find.byType(VideoQueuePanel), findsOneWidget);
+    expect(find.byType(ReorderableListView), findsOneWidget);
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pumpAndSettle();
+    expect(find.byType(VideoQueuePanel), findsNothing);
+  });
+  }
+
+  testWidgets('layout can dispose an open lazy anchor without trapping system Back', (tester) async {
+    tester.view.physicalSize = const Size(1400, 1200);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final queue = QueueService()..setQueue([for (var i = 0; i < 20; i++) movie('$i', 'Item $i')]);
+    final height = ValueNotifier(800.0);
+    addTearDown(queue.dispose);
+    addTearDown(height.dispose);
+    await tester.pumpWidget(MaterialApp(
+      localizationsDelegates: AppLocalizations.localizationsDelegates,
+      supportedLocales: AppLocalizations.supportedLocales,
+      home: Builder(builder: (context) => Scaffold(body: TextButton(
+        onPressed: () => showStyledPlayerDialog<void>(context, title: 'Playback queue',
+          builder: (_) => ValueListenableBuilder<double>(valueListenable: height,
+            builder: (_, value, _) => SizedBox(height: value, child: VideoQueuePanel(queue: queue,
+              onMove: (id, anchor, revision) => queue.moveOccurrence(id, before: anchor, expectedRevision: revision),
+              onRemove: (id, revision) => queue.removeOccurrence(id, expectedRevision: revision),
+              onSelect: (_) async => true, onNext: () async => true, onPrevious: () async => true)))),
+        child: const Text('Open')))),
+    ));
+    await tester.tap(find.text('Open'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('queue-edit')));
+    await tester.pumpAndSettle();
+    final anchor = ValueKey<Object>(queue.occurrences[4].identity);
+    await tester.tap(find.byKey(anchor));
+    await tester.pumpAndSettle();
+    expect(find.text('Move Up'), findsOneWidget);
+    height.value = 180;
+    await tester.pumpAndSettle();
+    expect(find.byKey(anchor), findsNothing);
+    expect(find.text('Move Up'), findsNothing);
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(find.byType(VideoQueuePanel), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('losing edit permission with a menu open does not trap Back', (tester) async {
+    tester.view.physicalSize = const Size(1400, 900);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final queue = QueueService()..setQueue([movie('a', 'A'), movie('b', 'B')]);
+    final editable = ValueNotifier(true);
+    addTearDown(queue.dispose);
+    addTearDown(editable.dispose);
+    await tester.pumpWidget(host(queue, canEdit: () => editable.value, navigationChanges: editable,
+      move: (id, anchor, revision) => queue.moveOccurrence(id, before: anchor, expectedRevision: revision),
+      remove: (id, revision) => queue.removeOccurrence(id, expectedRevision: revision)));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('queue-edit')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(ValueKey<Object>(queue.occurrences[1].identity)));
+    await tester.pumpAndSettle();
+    expect(find.text('Move Up'), findsOneWidget);
+    editable.value = false;
+    await tester.pumpAndSettle();
+    expect(find.text('Move Up'), findsNothing);
+    final scope = tester.widget<PopScope<dynamic>>(find.byWidgetPredicate((widget) => widget is PopScope).last);
+    expect(scope.canPop, isTrue);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('queue mutation closes a menu before its row is removed', (tester) async {
+    final queue = QueueService()..setQueue([movie('a', 'A'), movie('b', 'B'), movie('c', 'C')]);
+    addTearDown(queue.dispose);
+    final target = queue.occurrences[1].identity;
+    await tester.pumpWidget(host(queue,
+      move: (id, anchor, revision) => queue.moveOccurrence(id, before: anchor, expectedRevision: revision),
+      remove: (id, revision) => queue.removeOccurrence(id, expectedRevision: revision)));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('queue-edit')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(ValueKey<Object>(target)));
+    await tester.pumpAndSettle();
+    expect(find.text('Move Up'), findsOneWidget);
+    queue.removeOccurrence(target, expectedRevision: queue.revision);
+    await tester.pumpAndSettle();
+    expect(find.text('Move Up'), findsNothing);
+    expect(find.byType(ReorderableListView), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('external reorder dismisses an open row menu', (tester) async {
+    final queue = QueueService()..setQueue([movie('a', 'A'), movie('b', 'B'), movie('c', 'C')]);
+    addTearDown(queue.dispose);
+    final target = queue.occurrences[1].identity;
+    await tester.pumpWidget(host(queue,
+      move: (id, anchor, revision) => queue.moveOccurrence(id, before: anchor, expectedRevision: revision),
+      remove: (id, revision) => queue.removeOccurrence(id, expectedRevision: revision)));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('queue-edit')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(ValueKey<Object>(target)));
+    await tester.pumpAndSettle();
+    queue.moveOccurrence(target, before: null, expectedRevision: queue.revision);
+    await tester.pumpAndSettle();
+    expect(find.text('Move Up'), findsNothing);
+    expect(find.byType(ReorderableListView), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('keyboard row action keeps edit mode and recovers focus for repeated edits', (tester) async {
+    final queue = QueueService()..setQueue([movie('a', 'A'), movie('b', 'B'), movie('c', 'C')]);
+    addTearDown(queue.dispose);
+    final target = queue.occurrences[1].identity;
+    await tester.pumpWidget(host(queue,
+      move: (id, anchor, revision) => queue.moveOccurrence(id, before: anchor, expectedRevision: revision),
+      remove: (id, revision) => queue.removeOccurrence(id, expectedRevision: revision)));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('queue-edit')));
+    await tester.pumpAndSettle();
+    Focus.of(tester.element(find.text('B'))).requestFocus();
+    await tester.pump();
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pumpAndSettle();
+    expect(find.text('Move Up'), findsOneWidget);
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pumpAndSettle();
+    expect(queue.occurrences[2].identity, same(target));
+    expect(find.byType(ReorderableListView), findsOneWidget);
+    expect(Focus.of(tester.element(find.text('B'))).hasFocus, isTrue);
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pumpAndSettle();
+    expect(find.text('Move Up'), findsOneWidget);
+    final anchor = tester.getRect(find.byKey(ValueKey<Object>(target)));
+    final menu = tester.getRect(find.text('Move Up'));
+    expect((menu.center.dx - anchor.center.dx).abs(), lessThan(250));
+    expect((menu.center.dy - anchor.center.dy).abs(), lessThan(200));
+    await tester.pumpWidget(const SizedBox());
+    await tester.pumpAndSettle();
+    expect(find.text('Move Up'), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('edit mode exits when the queue becomes non-editable', (tester) async {
     final queue = QueueService()..setQueue([movie('a', 'A'), movie('b', 'B')]);
     addTearDown(queue.dispose);
@@ -154,7 +353,7 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.byKey(ValueKey<Object>(current)));
     await tester.pumpAndSettle();
-    expect(tester.widget<PopupMenuItem<dynamic>>(find.ancestor(of: find.text('The playing item cannot be removed'), matching: find.byWidgetPredicate((w) => w is PopupMenuItem))).enabled, isFalse);
+    expect(tester.widget<MenuItemButton>(find.ancestor(of: find.text('The playing item cannot be removed'), matching: find.byType(MenuItemButton))).onPressed, isNull);
     await tester.sendKeyEvent(LogicalKeyboardKey.escape);
     await tester.pumpAndSettle();
     await tester.ensureVisible(find.byKey(ValueKey<Object>(other)));

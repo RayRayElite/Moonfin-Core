@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:custom_tv_text_field/custom_tv_text_field.dart';
 import 'package:flutter/gestures.dart';
 import 'package:moonfin/ui/screens/playback/osd_buttons.dart';
 import 'package:flutter/material.dart';
@@ -670,6 +671,60 @@ void main() {
     expect(manager.selectedQueueIndices, isEmpty);
     await tester.sendKeyEvent(LogicalKeyboardKey.escape);
     await tester.pumpAndSettle();
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('queue edits survive a subsequent player dialog rebuild', (tester) async {
+    await GetIt.instance<UserPreferences>().set(UserPreferences.playerQueueScope, PlayerQueueScope.always);
+    manager.queueService.setQueue([
+      for (final id in ['a', 'b', 'c'])
+        AggregatedItem(id: id, serverId: 'server', rawData: {'Id': id, 'Name': id, 'Type': 'Movie'}),
+    ]);
+    await mountPlayer(tester);
+    await tester.tap(find.byIcon(Icons.playlist_play_rounded));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('queue-edit')));
+    await tester.pumpAndSettle();
+    final target = manager.queueService.occurrences[1].identity;
+    await tester.ensureVisible(find.byKey(ValueKey<Object>(target)));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(ValueKey<Object>(target)));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Move Up'));
+    await tester.pumpAndSettle();
+    expect(manager.queueService.occurrences.first.identity, same(target));
+    expect(find.byType(VideoQueuePanel), findsOneWidget);
+    CustomTVTextField.isKeyboardVisibleNotifier.value = true;
+    addTearDown(() => CustomTVTextField.isKeyboardVisibleNotifier.value = false);
+    await tester.pumpAndSettle();
+    expect(find.byType(VideoQueuePanel), findsOneWidget);
+    expect(find.byType(ReorderableListView), findsOneWidget);
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('clearing the queue also closes its open row menu', (tester) async {
+    await GetIt.instance<UserPreferences>().set(UserPreferences.playerQueueScope, PlayerQueueScope.always);
+    manager.queueService.setQueue([
+      for (final id in ['a', 'b', 'c'])
+        AggregatedItem(id: id, serverId: 'server', rawData: {'Id': id, 'Name': id, 'Type': 'Movie'}),
+    ]);
+    await mountPlayer(tester);
+    await tester.tap(find.byIcon(Icons.playlist_play_rounded));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('queue-edit')));
+    await tester.pumpAndSettle();
+    final target = manager.queueService.occurrences[1].identity;
+    await tester.ensureVisible(find.byKey(ValueKey<Object>(target)));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(ValueKey<Object>(target)));
+    await tester.pumpAndSettle();
+    expect(find.text('Move Up'), findsOneWidget);
+    manager.queueService.clear();
+    await tester.pumpAndSettle();
+    expect(find.byType(VideoQueuePanel), findsNothing);
+    expect(find.text('Move Up'), findsNothing);
+    expect(find.byType(VideoPlayerScreen), findsOneWidget);
+    expect(tester.takeException(), isNull);
     await tester.pumpWidget(const SizedBox());
   });
 
