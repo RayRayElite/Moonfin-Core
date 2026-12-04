@@ -46,6 +46,8 @@ class _Manager extends PlaybackManager {
     bool autoPlay = true,
     bool carryTrackSelections = false,
     bool stopCurrentAsFinished = false,
+    PlaylistPlaybackOrder? playlistOrder,
+    Object? playlistSessionOwner,
   }) async {
     capturedSource = source;
     capturedQueue = items;

@@ -6,6 +6,7 @@ import '../../../data/database/offline_database.dart';
 import '../../../data/providers/offline_providers.dart';
 import '../../../di/providers.dart';
 import '../../../l10n/app_localizations.dart';
+import '../../navigation/saved_playlist_playback.dart';
 import '../../../preference/user_preferences.dart';
 import '../../../util/accent_folding.dart';
 import '../../../util/download_grouping.dart';
@@ -576,6 +577,11 @@ class _DownloadsHomeState extends ConsumerState<DownloadsHome> {
       context,
       title: l10n.savedMedia,
       actions: [
+        SavedMediaAction(
+          icon: Icons.history,
+          label: '${l10n.playlists} · ${l10n.resume}',
+          onSelect: () => showSavedPlaylistPlayback(context),
+        ),
         SavedMediaAction(
           icon: Icons.sort,
           label: l10n.sortBy,

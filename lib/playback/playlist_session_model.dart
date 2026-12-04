@@ -5,6 +5,16 @@ import 'package:playback_core/playback_core.dart';
 
 typedef PlaylistSessionKey = ({String server, String user, String playlist});
 
+/// The shape of [QueueService.sessionSnapshot].
+typedef PlaylistLiveQueue = ({
+  List<({Object identity, dynamic item})> active,
+  List<({Object identity, dynamic item})> original,
+  Object? current,
+  QueueSource? source,
+  RepeatMode repeat,
+  bool shuffled,
+});
+
 class _BoundedBytes implements Sink<List<int>> {
   final bytes = BytesBuilder(copy: false);
 
@@ -85,15 +95,7 @@ class PlaylistSession {
 
   /// Maps runtime-only occurrence tokens to snapshot-local IDs in one capture.
   static PlaylistSession capture(
-    ({
-      List<({Object identity, dynamic item})> active,
-      List<({Object identity, dynamic item})> original,
-      Object? current,
-      QueueSource? source,
-      RepeatMode repeat,
-      bool shuffled,
-    })
-    live, {
+    PlaylistLiveQueue live, {
     required int positionMs,
     required String Function(dynamic) itemId,
   }) {

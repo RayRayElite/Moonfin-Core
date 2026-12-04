@@ -5,8 +5,9 @@ import 'playlist_session_store.dart';
 
 /// Opaque process-local ownership, invalidated synchronously by newer intent.
 class PlaylistCheckpointIntent {
-  PlaylistCheckpointIntent._(this._key);
+  PlaylistCheckpointIntent._(this._key, this._isScopeActive);
   final PlaylistSessionKey _key;
+  final bool Function()? _isScopeActive;
   PlaylistSessionLease? _committedLease;
   bool _startupSubmitted = false;
   bool _finishing = false;
@@ -48,9 +49,15 @@ class PlaylistSessionCheckpoint {
     return result.future;
   }
 
-  PlaylistCheckpointIntent beginIntent(PlaylistSessionKey key) {
+  bool _isCurrent(PlaylistCheckpointIntent intent) =>
+      identical(intent, _intent) && intent._isScopeActive?.call() != false;
+
+  PlaylistCheckpointIntent beginIntent(
+    PlaylistSessionKey key, {
+    bool Function()? isScopeActive,
+  }) {
     invalidate();
-    final intent = PlaylistCheckpointIntent._(key);
+    final intent = PlaylistCheckpointIntent._(key, isScopeActive);
     _intent = intent;
     _sequence = 0;
     return intent;
@@ -59,7 +66,7 @@ class PlaylistSessionCheckpoint {
   /// Reports whether the first checkpoint committed, not whether this intent
   /// still owns playback when the database acknowledges the commit.
   Future<bool> started(PlaylistCheckpointIntent intent, PlaylistSession value) {
-    if (!identical(intent, _intent) ||
+    if (!_isCurrent(intent) ||
         intent._startupSubmitted ||
         intent._key != value.key) {
       return Future.value(false);
@@ -77,7 +84,7 @@ class PlaylistSessionCheckpoint {
     final pending = _pendingStartup;
     if (pending == null || !identical(pending.intent, intent)) return;
     _pendingStartup = null;
-    bool isCurrent() => identical(intent, _intent);
+    bool isCurrent() => _isCurrent(intent);
     try {
       final lease = await store.replace(pending.value, isCurrent: isCurrent);
       intent._committedLease = lease;
@@ -91,9 +98,9 @@ class PlaylistSessionCheckpoint {
     PlaylistCheckpointIntent intent,
     PlaylistSession value,
   ) {
-    if (!identical(intent, _intent) ||
+    if (!_isCurrent(intent) ||
         intent._finishing ||
-        intent._committedLease == null ||
+        !intent._startupSubmitted ||
         intent._key != value.key) {
       return Future.value(false);
     }
@@ -106,7 +113,7 @@ class PlaylistSessionCheckpoint {
     PlaylistCheckpointIntent intent,
     PlaylistSession value,
   ) async {
-    if (!identical(intent, _intent) ||
+    if (!_isCurrent(intent) ||
         intent._finishing ||
         !intent._startupSubmitted ||
         intent._key != value.key) {
@@ -133,7 +140,7 @@ class PlaylistSessionCheckpoint {
           final pending = _pending;
           _pending = null;
           if (pending == null) return;
-          bool isCurrent() => identical(pending.intent, _intent);
+          bool isCurrent() => _isCurrent(pending.intent);
           final lease = pending.intent._committedLease;
           try {
             pending.result.complete(
@@ -170,9 +177,10 @@ class PlaylistSessionCheckpoint {
   }
 
   /// Explicit dismissal of a saved checkpoint, including after relaunch.
-  Future<bool> dismiss(PlaylistSessionKey key) {
+  Future<bool> dismiss(PlaylistSessionKey key, {bool Function()? isScopeActive}) {
+    if (isScopeActive?.call() == false) return Future.value(false);
     if (_intent?._key == key) invalidate();
-    return _enqueue(() => store.removeKey(key));
+    return _enqueue(() async => isScopeActive?.call() != false && await store.removeKey(key));
   }
 
   /// Called only for natural completion of the queue, never Stop or Back.
@@ -180,7 +188,7 @@ class PlaylistSessionCheckpoint {
     PlaylistCheckpointIntent intent,
     PlaylistSession value,
   ) {
-    if (!identical(intent, _intent) ||
+    if (!_isCurrent(intent) ||
         !intent._startupSubmitted ||
         intent._finishing ||
         value.key != intent._key ||
@@ -195,7 +203,8 @@ class PlaylistSessionCheckpoint {
         // A failed or superseded startup never owns the previous checkpoint.
         // Only explicit dismissal may delete by key without a lease.
         final lease = intent._committedLease;
-        return lease != null && await store.remove(lease, sequence);
+        return lease != null && intent._isScopeActive?.call() != false &&
+            await store.remove(lease, sequence);
       } finally {
         if (identical(intent, _intent)) invalidate();
       }

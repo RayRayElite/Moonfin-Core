@@ -23,10 +23,12 @@ class LocalFirstMediaStreamResolver extends MediaStreamResolver
   final OfflineStreamResolver _offline;
   final Future<void> Function(String itemId)? _restoreSubtitles;
   final bool Function()? _streamFromServer;
+  final bool Function(String serverId)? matchesOfflineServer;
 
   LocalFirstMediaStreamResolver({
     required MediaStreamResolver inner,
     required OfflineStreamResolver offline,
+    this.matchesOfflineServer,
     Future<void> Function(String itemId)? restoreSubtitles,
     bool Function()? streamFromServer,
   }) : _inner = inner,
@@ -130,7 +132,7 @@ class LocalFirstMediaStreamResolver extends MediaStreamResolver
     try {
       final itemId = MediaStreamResolver.extractItemId(mediaItem);
       await _restoreMissingSubtitles(itemId);
-      final local = await _offline.resolve(itemId);
+      final local = await _offline.resolve(itemId, matchesServer: matchesOfflineServer);
       if (local == null) return null;
 
       // An explicit alternate-version selection must stream that version.

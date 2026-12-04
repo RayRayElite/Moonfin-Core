@@ -10,6 +10,8 @@ import 'package:playback_audiobookshelf/playback_audiobookshelf.dart';
 import 'package:server_core/server_core.dart';
 
 import '../../data/models/aggregated_item.dart';
+import '../../data/offline/connectivity_aware_media_server_client.dart';
+import '../../data/offline/offline_catalog.dart';
 import '../../data/repositories/offline_repository.dart';
 import '../../data/services/audiobook_bookmarks_service.dart';
 import '../../data/services/audiobook_notes_service.dart';
@@ -27,6 +29,10 @@ import '../../data/services/remove_watched_service.dart';
 import '../../data/services/user_data_sync.dart';
 import '../../playback/local_aware_player_service.dart';
 import '../../playback/local_first_media_stream_resolver.dart';
+import '../../playback/playlist_session_checkpoint.dart';
+import '../../playback/playlist_session_connection.dart';
+import '../../playback/playlist_session_playback.dart';
+import '../../playback/playlist_session_store.dart';
 
 import '../../playback/hdr_stream_capability.dart';
 import '../../playback/headless_session_bootstrap.dart';
@@ -723,6 +729,18 @@ void registerPlaybackModule() {
   };
 
   _getIt.registerSingleton<PlaybackManager>(manager);
+  _getIt.registerLazySingleton<PlaylistSessionPlayback>(
+    () => PlaylistSessionPlayback(
+      manager,
+      _getIt<MediaServerClientFactory>(),
+      PlaylistSessionCheckpoint(PlaylistSessionStore(openPlaylistSessionConnection())),
+      _getIt<OfflineCatalog>(),
+      _getIt<OfflineStreamResolver>(),
+    ),
+    dispose: (sessions) => sessions.checkpoints.store.close(),
+  );
+  manager.onPlaylistPlayback = (event, owner, position) =>
+      _getIt<PlaylistSessionPlayback>().capture(event, owner, position);
 
   _getIt.registerLazySingleton<OfflineStreamResolver>(
     () => OfflineStreamResolver(_getIt<OfflineRepository>()),
@@ -829,6 +847,10 @@ void setActiveStreamResolver(MediaServerClient client) {
   final resolver = LocalFirstMediaStreamResolver(
     inner: serverResolver,
     offline: _getIt<OfflineStreamResolver>(),
+    matchesOfflineServer: (id) {
+      final scoped = _getIt<MediaServerClientFactory>().getClientIfExists(id);
+      return scoped != null && identical(onlineClientOf(scoped), onlineClientOf(client));
+    },
     streamFromServer: () => _getIt<PlaybackManager>().streamsFromServer,
     restoreSubtitles: (itemId) async {
       if (_getIt.isRegistered<DownloadService>()) {

@@ -73,6 +73,8 @@ class _FailingManager extends PlaybackManager {
     bool autoPlay = true,
     bool carryTrackSelections = false,
     bool stopCurrentAsFinished = false,
+    PlaylistPlaybackOrder? playlistOrder,
+    Object? playlistSessionOwner,
   }) async =>
       throw error;
 }

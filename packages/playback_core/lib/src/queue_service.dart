@@ -34,6 +34,80 @@ class PlaylistQueueOrigin extends QueueSource {
   final String? name;
 }
 
+/// Explicit playlist launch order, indexed by occurrence rather than media ID.
+class PlaylistPlaybackOrder {
+  PlaylistPlaybackOrder({
+    required List<int> active,
+    required List<int> original,
+    required this.occurrence,
+    required this.shuffled,
+    required this.repeat,
+    this.fresh = false,
+  }) : active = List.unmodifiable(active),
+       original = List.unmodifiable(original);
+
+  /// A new shuffled launch of the playlist's current order, keeping the
+  /// viewer's repeat mode as an ordinary queue launch does.
+  factory PlaylistPlaybackOrder.freshShuffle(
+    int length, {
+    RepeatMode repeat = RepeatMode.none,
+  }) {
+    final original = List.generate(length, (index) => index);
+    final active = List<int>.of(original)..shuffle();
+    return PlaylistPlaybackOrder(
+      active: active,
+      original: original,
+      occurrence: active.first,
+      shuffled: true,
+      repeat: repeat,
+      fresh: true,
+    );
+  }
+
+  final List<int> active;
+  final List<int> original;
+  final int occurrence;
+  final bool shuffled;
+  final RepeatMode repeat;
+
+  /// A new launch rather than a saved session: blocked content is handled as
+  /// for any queue launch instead of refusing to drop a saved occurrence.
+  final bool fresh;
+
+  /// This order without the occurrences [kept] marks false. The current
+  /// occurrence must be kept.
+  PlaylistPlaybackOrder keeping(List<bool> kept) {
+    final remap = <int, int>{};
+    for (var i = 0; i < kept.length; i++) {
+      if (kept[i]) remap[i] = remap.length;
+    }
+    List<int> translate(List<int> order) => [
+      for (final id in order) ?remap[id],
+    ];
+    return PlaylistPlaybackOrder(
+      active: translate(active),
+      original: translate(original),
+      occurrence: remap[occurrence]!,
+      shuffled: shuffled,
+      repeat: repeat,
+      fresh: fresh,
+    );
+  }
+
+  bool isValidFor(int length) =>
+      _validSessionOrder(length, active, original, occurrence);
+}
+
+bool _validSessionOrder(
+  int length, List<int> active, List<int> original, int occurrence,
+) {
+  bool isPermutation(List<int> order) => order.length == length &&
+      order.every((id) => id >= 0 && id < length) &&
+      order.toSet().length == length;
+  return occurrence >= 0 && occurrence < length &&
+      isPermutation(active) && isPermutation(original);
+}
+
 // An active occurrence is not its payload: the same media object may appear
 // more than once. Keep this identity private; public APIs still return items.
 class _QueueOccurrence {
@@ -167,6 +241,33 @@ class QueueService {
       ..addAll(_items);
     _shuffled = false;
     _currentIndex = items.isEmpty ? -1 : startIndex.clamp(0, _items.length - 1);
+    _structureChanged();
+  }
+
+  /// Installs both orders atomically. Each index identifies an occurrence in
+  /// [items], not a media ID; duplicate payloads still get separate identities.
+  void restoreSessionQueue(
+    List<dynamic> items, {
+    required List<int> activeOrder,
+    required List<int> originalOrder,
+    required int currentOccurrence,
+    required bool shuffled,
+    required RepeatMode repeat,
+    required PlaylistQueueOrigin source,
+  }) {
+    if (!_validSessionOrder(
+      items.length, activeOrder, originalOrder, currentOccurrence,
+    )) {
+      throw ArgumentError('Invalid session occurrence order');
+    }
+    final currentIndex = activeOrder.indexOf(currentOccurrence);
+    final entries = items.map(_QueueOccurrence.new).toList();
+    _items..clear()..addAll(activeOrder.map((id) => entries[id]));
+    _originalOrder..clear()..addAll(originalOrder.map((id) => entries[id]));
+    _source = source;
+    _currentIndex = currentIndex;
+    _shuffled = shuffled;
+    _repeatMode = repeat;
     _structureChanged();
   }
 

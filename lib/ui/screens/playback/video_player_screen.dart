@@ -3124,6 +3124,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
     // Set before the awaits below: if the route goes away during them, the
     // dispose that skips the stop still leaves a bar to control playback.
     _isMinimizing = true;
+    unawaited(_manager.checkpointPlaylistPlayback());
     VideoMiniPlayerController.instance.minimize(screen: this);
     // The next up card goes with the screen, and a pending card would keep
     // the manager from advancing on its own.

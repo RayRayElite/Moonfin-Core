@@ -232,6 +232,8 @@ class _RecordingManager extends Fake implements PlaybackManager {
     bool autoPlay = true,
     bool carryTrackSelections = false,
     bool stopCurrentAsFinished = false,
+    PlaylistPlaybackOrder? playlistOrder,
+    Object? playlistSessionOwner,
   }) async {
     calls.add('play');
     seeks.add(startPosition);

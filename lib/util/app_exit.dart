@@ -1,10 +1,12 @@
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:get_it/get_it.dart';
+import 'package:playback_core/playback_core.dart';
 import 'package:window_manager/window_manager.dart';
 
 import '../data/database/offline_database.dart';
 import '../playback/mpv_player_registry.dart';
+import '../playback/playlist_session_playback.dart';
 import 'platform_detection.dart';
 
 class AppExit {
@@ -26,7 +28,21 @@ class AppExit {
   static Future<void> prepareForExit() => _teardown ??= _tearDown();
 
   static Future<void> _tearDown() async {
+    if (GetIt.instance.isRegistered<PlaybackManager>()) {
+      try {
+        // Do not hold native teardown indefinitely on the local database.
+        await GetIt.instance<PlaybackManager>()
+            .checkpointPlaylistPlayback()
+            .timeout(const Duration(milliseconds: 750));
+      } catch (_) {}
+    }
     await MpvPlayerRegistry.instance.disposeAll();
+    if (GetIt.instance.isRegistered<PlaylistSessionPlayback>()) {
+      try {
+        // Closes the session database's background isolate, if it was opened.
+        await GetIt.instance.resetLazySingleton<PlaylistSessionPlayback>();
+      } catch (_) {}
+    }
     if (GetIt.instance.isRegistered<OfflineDatabase>()) {
       try {
         await GetIt.instance<OfflineDatabase>().close();

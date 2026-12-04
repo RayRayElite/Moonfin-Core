@@ -56,6 +56,77 @@ class _HeldCommit extends QueryInterceptor {
 }
 
 void main() {
+  test('account change before commit preserves the old checkpoint', () async {
+    final store = _HeldWriteStore();
+    addTearDown(store.close);
+    final coordinator = PlaylistSessionCheckpoint(store);
+    final key = snapshot(0).key;
+    await coordinator.started(coordinator.beginIntent(key), snapshot(10));
+    var accountStillActive = true;
+    final replacement = coordinator.beginIntent(
+      key,
+      isScopeActive: () => accountStillActive,
+    );
+    store.holdNext = true;
+    final pending = coordinator.started(replacement, snapshot(20));
+    await store.entered.future;
+    accountStillActive = false;
+    store.release.complete();
+    expect(await pending, isFalse);
+    expect((await store.load('s', 'u', 'p'))!.positionMs, 10);
+  });
+  test(
+    'completion queued before a failed replacement preserves the checkpoint',
+    () async {
+      final store = PlaylistSessionStore(NativeDatabase.memory());
+      addTearDown(store.close);
+      final coordinator = PlaylistSessionCheckpoint(store);
+      expect(
+        await coordinator.started(
+          coordinator.beginIntent(snapshot(0).key),
+          snapshot(10),
+        ),
+        isTrue,
+      );
+      await store.customStatement('''CREATE TRIGGER fail_checkpoint
+      BEFORE UPDATE OF payload ON playlist_checkpoints
+      BEGIN SELECT RAISE(ABORT, 'forced write failure'); END''');
+      final replacement = coordinator.beginIntent(snapshot(0).key);
+      final started = expectLater(
+        coordinator.started(replacement, snapshot(20)),
+        throwsException,
+      );
+      final completed = coordinator.complete(replacement, snapshot(30));
+      await started;
+      expect(await completed, isFalse);
+      expect((await store.load('s', 'u', 'p'))!.positionMs, 10);
+    },
+  );
+
+  test('completion queued before a superseded replacement preserves the checkpoint', () async {
+    final store = _HeldWriteStore();
+    addTearDown(store.close);
+    final coordinator = PlaylistSessionCheckpoint(store);
+    expect(
+      await coordinator.started(
+        coordinator.beginIntent(snapshot(0).key),
+        snapshot(10),
+      ),
+      isTrue,
+    );
+    final replacement = coordinator.beginIntent(snapshot(0).key);
+    store.holdNext = true;
+    final started = coordinator.started(replacement, snapshot(20));
+    await store.entered.future;
+    final completed = coordinator.complete(replacement, snapshot(30));
+    final newest = coordinator.beginIntent(snapshot(0).key);
+    store.release.complete();
+    expect(await started, isFalse);
+    expect(await completed, isFalse);
+    expect((await store.load('s', 'u', 'p'))!.positionMs, 10);
+    expect(await coordinator.started(newest, snapshot(40)), isTrue);
+  });
+
   test('natural completion removes a checkpoint even while its commit is dispatched', () async {
     final gate = _HeldCommit();
     final store = PlaylistSessionStore(

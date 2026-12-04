@@ -106,6 +106,8 @@ class _FakePlaybackManager extends Fake implements PlaybackManager {
     bool autoPlay = true,
     bool carryTrackSelections = false,
     bool stopCurrentAsFinished = false,
+    PlaylistPlaybackOrder? playlistOrder,
+    Object? playlistSessionOwner,
   }) async {
     played.add([for (final item in items) (item as AggregatedItem).id]);
     starts.add(startIndex);
@@ -113,7 +115,11 @@ class _FakePlaybackManager extends Fake implements PlaybackManager {
   }
 }
 
-class _FakeClientFactory extends Fake implements MediaServerClientFactory {}
+class _FakeClientFactory extends Fake implements MediaServerClientFactory {
+  // Production returns null for a server without a signed-in client.
+  @override
+  MediaServerClient? getClientIfExists(String serverId) => null;
+}
 
 class _FakeBackgroundService extends Fake implements BackgroundService {
   @override

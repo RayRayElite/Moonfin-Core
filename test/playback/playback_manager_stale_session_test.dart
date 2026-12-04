@@ -71,6 +71,9 @@ class _TestBackend extends Fake implements PlayerBackend {
   Duration get buffer => Duration.zero;
 
   @override
+  Future<void> seekTo(Duration position) async => currentPosition = position;
+
+  @override
   bool get isPlaying => playing;
 
   @override
@@ -379,7 +382,7 @@ class _CallerStore extends Fake implements LastPlaybackSessionStore {
 }
 class _CallerDownloads extends Fake implements OfflineStreamResolver {
   @override
-  Future<OfflineStreamResult?> resolve(String itemId) async => OfflineStreamResult(
+  Future<OfflineStreamResult?> resolve(String itemId, {bool Function(String)? matchesServer}) async => OfflineStreamResult(
     url: '/fixture/$itemId.mp3', mediaSourceId: itemId,
     mediaStreams: const [{'Type': 'Audio', 'Index': 0, 'Codec': 'mp3'}],
   );
@@ -387,6 +390,220 @@ class _CallerDownloads extends Fake implements OfflineStreamResolver {
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+  test('playlist checkpoints follow ready playback and ignore standalone starts', () async {
+    final backend = _TestBackend();
+    final manager = _manager(backend, _TestResolver(), _TestService());
+    addTearDown(manager.dispose);
+    final events = <(PlaylistPlaybackEvent, Duration)>[];
+    manager.onPlaylistPlayback = (event, owner, position) async {
+      events.add((event, position));
+    };
+    const origin = PlaylistQueueOrigin(playlistId: 'p', serverId: 's', userId: 'u');
+    final item = {'Id': 'a', 'Type': 'Movie'};
+    await manager.playItems([item], source: origin);
+    backend.currentPosition = const Duration(seconds: 19);
+    await manager.pause();
+    await manager.stop();
+    await manager.playItems([item]);
+    await manager.stop();
+    expect(events, [
+      (PlaylistPlaybackEvent.ready, Duration.zero),
+      (PlaylistPlaybackEvent.checkpoint, const Duration(seconds: 19)),
+      (PlaylistPlaybackEvent.departing, const Duration(seconds: 19)),
+    ]);
+  });
+  test('playlist launch plays the selected saved occurrence at its own time', () async {
+    final backend = _TestBackend();
+    final manager = _manager(backend, _TestResolver(), _TestService());
+    addTearDown(manager.dispose);
+    final duplicate = {'Id': 'a', 'Type': 'Movie'};
+    final middle = {'Id': 'b', 'Type': 'Movie'};
+    const origin = PlaylistQueueOrigin(playlistId: 'p', serverId: 's', userId: 'u');
+    await manager.playItems(
+      [duplicate, middle, duplicate],
+      source: origin,
+      startPosition: const Duration(seconds: 42),
+      playlistOrder: PlaylistPlaybackOrder(
+        active: [2, 0, 1],
+        original: [1, 0, 2],
+        occurrence: 0,
+        shuffled: true,
+        repeat: RepeatMode.repeatAll,
+      ),
+    );
+    expect(backend.startPositions, [const Duration(seconds: 42)]);
+    expect(manager.queueService.currentItem, same(duplicate));
+    expect(manager.queueService.currentIndex, 1);
+    expect(manager.queueService.repeatMode, RepeatMode.repeatAll);
+    expect(manager.queueService.isShuffled, isTrue);
+    manager.queueService.toggleShuffle();
+    expect(manager.queueService.items, [middle, duplicate, duplicate]);
+    expect(manager.queueService.currentIndex, 1);
+  });
+  group('playlist session events', () {
+    const origin = PlaylistQueueOrigin(playlistId: 'p', serverId: 's', userId: 'u');
+    PlaylistPlaybackOrder single(RepeatMode repeat) => PlaylistPlaybackOrder(
+      active: const [0], original: const [0], occurrence: 0, shuffled: false, repeat: repeat);
+
+    ({PlaybackManager manager, _TestBackend backend, List<(PlaylistPlaybackEvent, Object)> events})
+        setUpManager() {
+      final backend = _TestBackend();
+      final manager = _manager(backend, _TestResolver(), _TestService());
+      addTearDown(manager.dispose);
+      final events = <(PlaylistPlaybackEvent, Object)>[];
+      manager.onPlaylistPlayback = (event, owner, position) async => events.add((event, owner));
+      return (manager: manager, backend: backend, events: events);
+    }
+
+    for (final repeat in RepeatMode.values) {
+      test('natural end of the last occurrence with ${repeat.name}', () async {
+        final s = setUpManager();
+        var now = DateTime.utc(2026, 12, 4);
+        s.manager.clock = () => now;
+        await s.manager.playItems([{'Id': 'a', 'Type': 'Episode'}], source: origin,
+            playlistOrder: single(repeat));
+        now = now.add(const Duration(seconds: 10));
+        s.backend.currentPosition = const Duration(minutes: 30);
+        s.manager.state.setPosition(const Duration(minutes: 30));
+        s.backend.emitCompleted();
+        await Future<void>.delayed(Duration.zero);
+        final completions = s.events.where((e) => e.$1 == PlaylistPlaybackEvent.completed);
+        expect(completions, hasLength(repeat == RepeatMode.none ? 1 : 0));
+      });
+    }
+
+    for (final last in [true, false]) {
+      test('an item ending with auto-advance off saves the playlist (last=$last)', () async {
+        final s = setUpManager();
+        var now = DateTime.utc(2026, 12, 4);
+        s.manager.clock = () => now;
+        await s.manager.playItems(
+          [{'Id': 'a', 'Type': 'Episode'}, {'Id': 'b', 'Type': 'Episode'}],
+          source: origin, startIndex: last ? 1 : 0);
+        s.manager.autoAdvanceEnabled = false;
+        s.events.clear();
+        now = now.add(const Duration(seconds: 10));
+        s.backend.currentPosition = const Duration(minutes: 30);
+        s.manager.state.setPosition(const Duration(minutes: 30));
+        s.backend.emitCompleted();
+        await Future<void>.delayed(Duration.zero);
+        expect(s.events.map((e) => e.$1), [
+          last ? PlaylistPlaybackEvent.completed : PlaylistPlaybackEvent.checkpoint,
+        ]);
+      });
+    }
+
+    test('a stop that keeps the queue still saves the ready occurrence', () async {
+      final s = setUpManager();
+      final item = {'Id': 'a', 'Type': 'Movie'};
+      await s.manager.playItems([item], source: origin);
+      s.events.clear();
+      s.backend.currentPosition = const Duration(seconds: 33);
+      expect(await s.manager.stopForBackground(item), isTrue);
+      await Future<void>.delayed(Duration.zero);
+      expect(s.events.map((e) => e.$1), [PlaylistPlaybackEvent.checkpoint]);
+      // Ownership is released, so a later capture has nothing to save.
+      await s.manager.checkpointPlaylistPlayback();
+      expect(s.events, hasLength(1));
+    });
+
+    for (final fresh in [true, false]) {
+      test('a blocked occurrence elsewhere in the queue (fresh=$fresh)', () async {
+        final s = setUpManager();
+        s.manager.setContentRefusal(queueFilter: (item) => item['Id'] == 'blocked');
+        final items = [
+          {'Id': 'a', 'Type': 'Movie'},
+          {'Id': 'blocked', 'Type': 'Movie'},
+          {'Id': 'c', 'Type': 'Movie'},
+        ];
+        await s.manager.playItems(items, source: origin,
+            playlistOrder: PlaylistPlaybackOrder(active: const [2, 1, 0],
+                original: const [0, 1, 2], occurrence: 2, shuffled: true,
+                repeat: RepeatMode.none, fresh: fresh));
+        if (fresh) {
+          // Dropped from both orders, as Play drops it.
+          expect(s.manager.queueService.items, [items[2], items[0]]);
+          s.manager.queueService.toggleShuffle();
+          expect(s.manager.queueService.items, [items[0], items[2]]);
+        } else {
+          // A saved session is refused rather than silently losing an occurrence.
+          expect(s.manager.queueService.length, 0);
+        }
+      });
+    }
+
+    test('fresh Shuffle keeps the viewer repeat mode', () {
+      expect(PlaylistPlaybackOrder.freshShuffle(3, repeat: RepeatMode.repeatAll).repeat,
+          RepeatMode.repeatAll);
+    });
+
+    test('the departing capture still sees the live queue', () async {
+      final s = setUpManager();
+      int? queued;
+      s.manager.onPlaylistPlayback = (event, owner, position) async {
+        if (event == PlaylistPlaybackEvent.departing) queued = s.manager.queueService.length;
+      };
+      await s.manager.playItems(
+        [{'Id': 'a', 'Type': 'Movie'}, {'Id': 'b', 'Type': 'Movie'}], source: origin);
+      await s.manager.stop(userInitiated: true);
+      expect(queued, 2);
+    });
+
+    test('a failed start never raises ready, so it cannot replace a checkpoint', () async {
+      final s = setUpManager();
+      s.backend.onPlay = (_) => throw StateError('every open fails');
+      try {
+        await s.manager.playItems([{'Id': 'a', 'Type': 'Movie'}], source: origin);
+      } catch (_) {}
+      await s.manager.stop();
+      expect(s.events, isEmpty);
+    });
+
+    test('each launch gets its own owner and a caller owner is passed through', () async {
+      final s = setUpManager();
+      final restore = Object();
+      await s.manager.playItems([{'Id': 'a', 'Type': 'Movie'}], source: origin,
+          playlistSessionOwner: restore);
+      await s.manager.playItems([{'Id': 'a', 'Type': 'Movie'}], source: origin);
+      final readies = [for (final e in s.events) if (e.$1 == PlaylistPlaybackEvent.ready) e.$2];
+      expect(readies, hasLength(2));
+      expect(readies.first, same(restore));
+      expect(readies.last, isNot(same(restore)));
+      // The departing capture of the first launch belongs to the first owner.
+      final departing = [for (final e in s.events)
+        if (e.$1 == PlaylistPlaybackEvent.departing) e.$2];
+      expect(departing, [same(restore)]);
+    });
+
+    test('seek, mode toggles and queue edits checkpoint the owned playlist', () async {
+      final s = setUpManager();
+      await s.manager.playItems(
+        [{'Id': 'a', 'Type': 'Movie'}, {'Id': 'b', 'Type': 'Movie'}, {'Id': 'c', 'Type': 'Movie'}],
+        source: origin);
+      s.events.clear();
+      await s.manager.seekTo(const Duration(seconds: 30));
+      s.manager.toggleRepeat();
+      s.manager.toggleShuffle();
+      final rows = s.manager.queueService.occurrences;
+      final other = rows.firstWhere((row) =>
+          !identical(row.identity, s.manager.queueService.currentOccurrenceIdentity));
+      expect(s.manager.tryRemoveQueueOccurrence(other.identity,
+          expectedRevision: s.manager.queueService.revision), isTrue);
+      await Future<void>.delayed(Duration.zero);
+      expect(s.events.map((e) => e.$1),
+          everyElement(PlaylistPlaybackEvent.checkpoint));
+      expect(s.events, hasLength(4));
+    });
+
+    test('a queue without a playlist origin never checkpoints', () async {
+      final s = setUpManager();
+      await s.manager.playItems([{'Id': 'a', 'Type': 'Movie'}]);
+      await s.manager.pause();
+      await s.manager.seekTo(const Duration(seconds: 3));
+      await s.manager.stop();
+      expect(s.events, isEmpty);
+    });
+  });
   for (final boundary in ['failureCleanup', 'recoveryDecision']) {
     test('stale queue occurrence retires after awaited $boundary', () async {
       final backend = _TestBackend()..throwOnPlayCount = 1;

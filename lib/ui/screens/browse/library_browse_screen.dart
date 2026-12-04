@@ -32,6 +32,7 @@ import '../../../util/focus/grid_section_target.dart';
 import '../../../util/platform_detection.dart';
 import '../../../util/wheel_scroll_controller.dart';
 import '../../navigation/destinations.dart';
+import '../../navigation/saved_playlist_playback.dart';
 import '../../navigation/route_lifecycle_observer.dart';
 import '../../widgets/alphabet_scrub_rail.dart';
 import '../../widgets/bottom_nav/bottom_navbar.dart';
@@ -1278,7 +1279,19 @@ class _LibraryBrowseScreenState extends State<LibraryBrowseScreen>
                 ),
               ),
             ),
-          content,
+          if (_vm.isPlaylistBrowse)
+            Column(children: [
+              Align(
+                alignment: AlignmentDirectional.centerEnd,
+                child: TextButton.icon(
+                  icon: const Icon(Icons.history),
+                  label: Text(AppLocalizations.of(context).resume),
+                  onPressed: () => showSavedPlaylistPlayback(context),
+                ),
+              ),
+              Expanded(child: content),
+            ])
+          else content,
           if (showDockedBar)
             Positioned(
               left: kDockedBarMargin + padding.left,

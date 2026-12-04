@@ -193,6 +193,16 @@ class PlaylistSessionStore extends GeneratedDatabase {
     return count == 1;
   }
 
+  Future<List<PlaylistSessionKey>> keysFor(String server, String user) async {
+    final rows = await customSelect(
+      '''SELECT playlist_id FROM playlist_checkpoints
+      WHERE server_id=? AND user_id=? ORDER BY playlist_id''',
+      variables: [Variable.withString(server), Variable.withString(user)],
+    ).get();
+    return [for (final row in rows)
+      (server: server, user: user, playlist: row.read<String>('playlist_id'))];
+  }
+
   Future<PlaylistSession?> load(
     String server,
     String user,

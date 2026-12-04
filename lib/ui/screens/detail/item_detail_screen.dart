@@ -2,6 +2,8 @@ import 'dart:async';
 import 'dart:ui';
 
 import '../../../playback/queue_source.dart';
+import '../../../playback/playlist_queue_origin.dart';
+import '../../../playback/playlist_session_playback.dart';
 
 import '../../theme/focus_foreground.dart';
 import '../../widgets/baked_gradient.dart';
@@ -49,6 +51,7 @@ import '../../navigation/route_lifecycle_observer.dart';
 import '../../navigation/home_refresh_bus.dart';
 import '../../navigation/app_router.dart';
 import '../../navigation/playback_launcher.dart';
+import '../../navigation/saved_playlist_playback.dart';
 import 'detail_buttons.dart';
 import '../../../data/models/upcoming_episode_info.dart';
 import '../../../preference/detail_metadata_layout.dart';
@@ -7671,7 +7674,7 @@ class DetailActionButtonsState extends State<DetailActionButtons> {
     _ensureTvPlayFocus(item.id);
 
     final playButton = _DetailActionButton(
-      label: playButtonLabel,
+      label: item.type == 'Playlist' ? l10n.play : playButtonLabel,
       isPrimary: true,
       icon: isPhoto
           ? Icons.photo
@@ -7723,7 +7726,13 @@ class DetailActionButtonsState extends State<DetailActionButtons> {
           icon: Icons.shuffle_rounded,
           onPressed: () => _shuffle(context, item),
         ),
-      if (item.type == 'Series' ||
+      if (playlistQueueOriginFor(item) case final playlistOrigin?)
+        DetailButton.restart: _DetailActionButton(
+          label: l10n.resume,
+          icon: Icons.history,
+          onPressed: () => showSavedPlaylistPlayback(context, origin: playlistOrigin),
+        )
+      else if (item.type == 'Series' ||
           (isBoxSet
               ? !(boxSetAllWatched || boxSetAllUnwatched)
               : (hasProgress && !isPhoto)))
@@ -10868,7 +10877,9 @@ class DetailActionButtonsState extends State<DetailActionButtons> {
 
           case 'Playlist':
             var tracks = widget.playlistTracksOverride ?? viewModel.tracks;
-            if (tracks.isEmpty && widget.playlistTracksOverride == null) {
+            if (source is PlaylistQueueOrigin) {
+              tracks = await GetIt.instance<PlaylistSessionPlayback>().freshItems(source);
+            } else if (tracks.isEmpty && widget.playlistTracksOverride == null) {
               final client = _clientForItem(item);
               final data = await client.itemsApi.getPlaylistItems(item.id);
               tracks = _mapRawItemsForServer(data['Items'], item.serverId);
@@ -10885,11 +10896,9 @@ class DetailActionButtonsState extends State<DetailActionButtons> {
             }
             ensureLaunchStillWanted(launchSession);
 
-            // Start at the first unwatched item, or resume the one left partway
-            // through, instead of always restarting from the top.
-            final (startIndex, startPosition) = _resolveQueueResumeStart(
-              tracks,
-            );
+            final (startIndex, startPosition) = source is PlaylistQueueOrigin
+                ? (0, Duration.zero)
+                : _resolveQueueResumeStart(tracks);
 
             // Playlists can contain video, so honor the Dolby Vision
             // force-transcode check before allowing direct play/stream.
@@ -11067,7 +11076,7 @@ class DetailActionButtonsState extends State<DetailActionButtons> {
   ) async {
     final manager = GetIt.instance<PlaybackManager>();
     final source = queueSourceFor(item);
-    Future<({List<AggregatedItem> queue, bool isAudio, bool forceTranscode})?>
+    Future<({List<AggregatedItem> queue, PlaylistPlaybackOrder? order, bool isAudio, bool forceTranscode})?>
     prepareQueue(PlaybackLaunchSession? session) async {
       // With a player route already up, the session is the lifecycle: the
       // rotation the player forces on a phone unmounts this context while
@@ -11076,10 +11085,24 @@ class DetailActionButtonsState extends State<DetailActionButtons> {
           session == null ? !context.mounted : !session.isActive;
       // A server that shuffles itself (Silo) hands out the order. Otherwise
       // every item is loaded and shuffled here.
-      final serverShuffled = await _serverShuffleQueue(item);
+      final serverShuffled = source is PlaylistQueueOrigin
+          ? null
+          : await _serverShuffleQueue(item);
       if (launchGone()) return null;
       final List<AggregatedItem> shuffled;
-      if (serverShuffled != null && serverShuffled.isNotEmpty) {
+      PlaylistPlaybackOrder? order;
+      if (source is PlaylistQueueOrigin) {
+        // Same eligibility as every other shuffle; the order is kept in full.
+        shuffled = (await GetIt.instance<PlaylistSessionPlayback>().freshItems(source))
+            .where(isEligibleNextEpisodeCandidate)
+            .toList();
+        if (launchGone()) return null;
+        if (shuffled.isEmpty) return null;
+        order = PlaylistPlaybackOrder.freshShuffle(
+          shuffled.length,
+          repeat: manager.queueService.repeatMode,
+        );
+      } else if (serverShuffled != null && serverShuffled.isNotEmpty) {
         shuffled = List<AggregatedItem>.from(serverShuffled);
       } else {
         final queue = await _shuffleQueueForItem(item);
@@ -11089,7 +11112,8 @@ class DetailActionButtonsState extends State<DetailActionButtons> {
         if (playableQueue.isEmpty || launchGone()) return null;
         shuffled = List<AggregatedItem>.from(playableQueue)..shuffle();
       }
-      shuffled[0] = await _ensureHydrated(shuffled.first);
+      final first = order?.occurrence ?? 0;
+      shuffled[first] = await _ensureHydrated(shuffled[first]);
       if (launchGone()) return null;
       final isAudio = shuffled.every((queuedItem) {
         final mediaType = queuedItem.rawData['MediaType'] as String?;
@@ -11098,10 +11122,11 @@ class DetailActionButtonsState extends State<DetailActionButtons> {
       final forceTranscode =
           !isAudio &&
           context.mounted &&
-          await _shouldForceTranscodeForDolbyVision(context, [shuffled.first]);
+          await _shouldForceTranscodeForDolbyVision(context, [shuffled[first]]);
       if (launchGone()) return null;
       return (
         queue: shuffled,
+        order: order,
         isAudio: isAudio,
         forceTranscode: forceTranscode,
       );
@@ -11109,7 +11134,7 @@ class DetailActionButtonsState extends State<DetailActionButtons> {
 
     Future<bool> startPlayback(
       PlaybackLaunchSession? launchSession,
-      ({List<AggregatedItem> queue, bool isAudio, bool forceTranscode})
+      ({List<AggregatedItem> queue, PlaylistPlaybackOrder? order, bool isAudio, bool forceTranscode})
       prepared,
     ) => _runWithDolbyVisionStartupFallbackPrompt(
       context,
@@ -11119,6 +11144,7 @@ class DetailActionButtonsState extends State<DetailActionButtons> {
         () => manager.playItems(
           prepared.queue,
           source: source,
+          playlistOrder: prepared.order,
           isRequestActive: () => launchSession?.isActive ?? true,
           enableDirectPlay: !prepared.forceTranscode,
           enableDirectStream: !prepared.forceTranscode,
@@ -18418,8 +18444,9 @@ class _AlbumActions extends StatelessWidget {
   void _playAndOpen(
     BuildContext context,
     PlaybackManager manager,
-    List<AggregatedItem> queue,
-  ) {
+    List<AggregatedItem> queue, {
+    PlaylistPlaybackOrder? playlistOrder,
+  }) {
     final isAudioQueue = queue.every(_isAudioItem);
     unawaited(() async {
       try {
@@ -18432,7 +18459,11 @@ class _AlbumActions extends StatelessWidget {
           startPlayback: (launchSession) async {
             await runPlaybackStart(
               launchSession,
-              () => manager.playItems(queue, source: queueSourceFor(item)),
+              () => manager.playItems(
+                queue,
+                source: queueSourceFor(item),
+                playlistOrder: playlistOrder,
+              ),
             );
             return true;
           },
@@ -18502,6 +18533,19 @@ class _AlbumActions extends StatelessWidget {
             onArrowDown: onPlayDown,
             onPressed: () {
               if (tracks.isEmpty) return;
+              // A playlist session keeps the playlist order under the shuffle.
+              if (queueSourceFor(item) is PlaylistQueueOrigin) {
+                _playAndOpen(
+                  context,
+                  manager,
+                  tracks,
+                  playlistOrder: PlaylistPlaybackOrder.freshShuffle(
+                    tracks.length,
+                    repeat: manager.queueService.repeatMode,
+                  ),
+                );
+                return;
+              }
               final shuffled = List<AggregatedItem>.from(tracks)..shuffle();
               _playAndOpen(context, manager, shuffled);
             },

@@ -265,7 +265,7 @@ class _MusicPlaylistsScreenState
                         icon: Icons.shuffle_rounded,
                         label: l10n.shuffle,
                         onTap: () => unawaited(
-                          playMusicTracks(context, List.of(_tracks)..shuffle(), source: queueSourceFor(playlist)),
+                          playMusicTracks(context, _tracks, shuffle: true, source: queueSourceFor(playlist)),
                         ),
                         onNavigateDown: down,
                       ),

@@ -136,10 +136,49 @@ void withholdExternalPgsSubtitles(Map<String, dynamic> profile) {
   );
 }
 
+enum PlaylistPlaybackEvent { ready, checkpoint, departing, completed }
+
 class PlaybackManager implements AudioOwnable {
   static const _mediaReadyPollInterval = Duration(milliseconds: 100);
   static const _defaultMediaReadyTimeout = Duration(seconds: 60);
   static const _onlineStartupReadyTimeout = Duration(seconds: 15);
+
+  /// The application must capture the live queue synchronously, before its
+  /// first await. The owner is stable across transitions within this queue.
+  Future<void> Function(PlaylistPlaybackEvent, Object, Duration)? onPlaylistPlayback;
+  Object? _playlistOwner;
+  ({int session, Object occurrence})? _playlistReady;
+  Timer? _playlistTimer;
+
+  bool get _hasReadyPlaylist {
+    final ready = _playlistReady;
+    return _playlistOwner != null && ready != null &&
+        ready.session == _playbackSessionToken &&
+        identical(ready.occurrence, queueService.currentOccurrenceIdentity) &&
+        queueService.origin != null;
+  }
+
+  Future<void> _emitPlaylistPlayback(PlaylistPlaybackEvent event, {Duration? position}) async {
+    final owner = _playlistOwner;
+    if (owner == null || !_hasReadyPlaylist) return;
+    final callback = onPlaylistPlayback;
+    if (callback == null) return;
+    try {
+      await callback(event, owner, position ?? _mediaPosition(_backend?.position ?? Duration.zero));
+    } catch (_) {
+      _diagnosticLogger?.call('Playlist session checkpoint could not be saved');
+    }
+  }
+
+  /// Capture a player departure that leaves its backend running.
+  Future<void> checkpointPlaylistPlayback() =>
+      _emitPlaylistPlayback(PlaylistPlaybackEvent.checkpoint);
+
+  void _clearPlaylistReady() {
+    _playlistReady = null;
+    _playlistTimer?.cancel();
+    _playlistTimer = null;
+  }
 
   PlayerBackend? _backend;
   MediaStreamResolver? _resolver;
@@ -1781,6 +1820,14 @@ class PlaybackManager implements AudioOwnable {
     _heldAutoNextCompletion = null;
     if (!autoAdvanceEnabled && !_isPreroll(queueService.currentItem)) {
       _logCompletion('stop');
+      // The last occurrence ending with Repeat Off completes the playlist;
+      // otherwise the stop below saves where playback ended.
+      if (_hasReadyPlaylist &&
+          !queueService.hasNext &&
+          queueService.repeatMode == RepeatMode.none) {
+        unawaited(_emitPlaylistPlayback(PlaylistPlaybackEvent.completed));
+        _clearPlaylistReady();
+      }
       _isAutoNexting = true;
       _forgetMediaSource();
       _stopAndReportCurrent(skipQueueChange: true).whenComplete(() {
@@ -3047,7 +3094,18 @@ class PlaybackManager implements AudioOwnable {
   }
 
   Future<void> _autoNext() async {
+    final completionSession = _playbackSessionToken;
+    final completionIntent = _viewerIntentGeneration;
     if (await _maybeIntercept(TransportAction.next)) return;
+    if (completionSession != _playbackSessionToken ||
+        completionIntent != _viewerIntentGeneration) {
+      return;
+    }
+    if (_hasReadyPlaylist && !queueService.hasNext &&
+        queueService.repeatMode == RepeatMode.none) {
+      unawaited(_emitPlaylistPlayback(PlaylistPlaybackEvent.completed));
+      _clearPlaylistReady();
+    }
     _beginNewPlaybackSource('the queue advanced to another item');
     _requestReplacement(_queuedNextItem);
     _forgetMediaSource();
@@ -3149,6 +3207,10 @@ class PlaybackManager implements AudioOwnable {
   Future<void> playItems(
     List<dynamic> items, {
     QueueSource? source,
+    PlaylistPlaybackOrder? playlistOrder,
+    // Identifies this launch in [onPlaylistPlayback]; must be unique per
+    // call. A fresh token is used when omitted.
+    Object? playlistSessionOwner,
     bool Function()? isRequestActive,
     int startIndex = 0,
     Duration startPosition = Duration.zero,
@@ -3176,6 +3238,26 @@ class PlaybackManager implements AudioOwnable {
     // without keeping a resume point.
     bool stopCurrentAsFinished = false,
   }) async {
+    final playlistFilter = _queueContentFilter;
+    List<dynamic>? orderedPlaylistItems;
+    if (playlistOrder != null) {
+      if (source is! PlaylistQueueOrigin ||
+          !playlistOrder.isValidFor(items.length)) {
+        throw ArgumentError('Invalid scoped playlist launch order');
+      }
+      // Refuse rather than silently removing a saved occurrence.
+      if (isRequestActive?.call() == false ||
+          (!playlistOrder.fresh &&
+              playlistFilter != null &&
+              items.any(playlistFilter))) {
+        return;
+      }
+      items = List<dynamic>.of(items);
+      orderedPlaylistItems = playlistOrder.active.map((id) => items[id]).toList();
+      startIndex = playlistOrder.active.indexOf(playlistOrder.occurrence);
+    }
+    final launchItems = orderedPlaylistItems ?? items;
+    final playlistOrigin = source is PlaylistQueueOrigin ? source : null;
     _beginNewPlaybackSource('the viewer tuned somewhere else');
     final intent = _viewerIntentGeneration;
     _viewerPaused = !autoPlay;
@@ -3195,12 +3277,14 @@ class PlaybackManager implements AudioOwnable {
     _manualNavigationOwner = null;
     suppressAutoNext = false;
     dynamic pendingItem;
-    if (items.isNotEmpty) {
-      pendingItem = items[startIndex.clamp(0, items.length - 1)];
+    if (launchItems.isNotEmpty) {
+      pendingItem = launchItems[startIndex.clamp(0, launchItems.length - 1)];
     }
 
     final queueFilter = _queueContentFilter;
-    if (queueFilter != null && pendingItem != null) {
+    if ((playlistOrder == null || playlistOrder.fresh) &&
+        queueFilter != null &&
+        pendingItem != null) {
       if (queueFilter(pendingItem)) {
         // Return before the bringup phase moves off `preparing`. A launcher
         // holding a player route reads that as "nothing started" and closes
@@ -3209,7 +3293,18 @@ class PlaybackManager implements AudioOwnable {
       }
       final allowed = items.where((i) => !queueFilter(i)).toList();
       if (allowed.length != items.length) {
-        startIndex = allowed.indexOf(pendingItem);
+        if (playlistOrder != null) {
+          // A fresh playlist launch drops them from both orders, as Play does.
+          playlistOrder = playlistOrder.keeping([
+            for (final item in items) !queueFilter(item),
+          ]);
+          orderedPlaylistItems = [
+            for (final id in playlistOrder.active) allowed[id],
+          ];
+          startIndex = playlistOrder.active.indexOf(playlistOrder.occurrence);
+        } else {
+          startIndex = allowed.indexOf(pendingItem);
+        }
         items = allowed;
       }
     }
@@ -3252,18 +3347,37 @@ class PlaybackManager implements AudioOwnable {
         _traceItemId(pendingItem) == _streamFromServerItemId;
     _streamFromServerItemId = null;
     final adjuster = _startPositionAdjuster;
-    if (adjuster != null && startPosition > Duration.zero && items.isNotEmpty) {
+    if (playlistOrder == null && adjuster != null &&
+        startPosition > Duration.zero && items.isNotEmpty) {
       final currentItem = items[startIndex.clamp(0, items.length - 1)];
       final adjusted = adjuster(currentItem, startPosition);
       startPosition = adjusted < Duration.zero ? Duration.zero : adjusted;
     }
-    queueService.setQueue(items, startIndex: startIndex, source: source);
+    if (playlistOrder == null) {
+      queueService.setQueue(items, startIndex: startIndex, source: source);
+    } else {
+      queueService.restoreSessionQueue(
+        items,
+        activeOrder: playlistOrder.active,
+        originalOrder: playlistOrder.original,
+        currentOccurrence: playlistOrder.occurrence,
+        shuffled: playlistOrder.shuffled,
+        repeat: playlistOrder.repeat,
+        source: playlistOrigin!,
+      );
+      state.setShuffled(queueService.isShuffled);
+      state.setRepeatMode(queueService.repeatMode);
+    }
+    _playlistOwner = playlistOrigin != null && items.isNotEmpty
+        ? (playlistSessionOwner ?? Object())
+        : null;
 
     final forceExternal = _forceExternalPlayerOnce;
     _forceExternalPlayerOnce = false;
 
     final externalDecider = _externalPlaybackDecider;
-    if (forceExternal || (externalDecider != null && externalDecider(items))) {
+    if (forceExternal ||
+        (externalDecider != null && externalDecider(orderedPlaylistItems ?? items))) {
       _deferredStartPosition = startPosition;
       _deferPlaybackToExternalPlayer = true;
       _setBringupState(const PlaybackBringupState.idle());
@@ -3273,13 +3387,27 @@ class PlaybackManager implements AudioOwnable {
     _deferredStartPosition = Duration.zero;
     _deferPlaybackToExternalPlayer = false;
     _videoDecoderRecoveryAttemptedQueueItem = null;
+    final occurrence = queueService.currentOccurrenceIdentity;
+    final navigation = playlistOrigin == null || occurrence == null
+        ? null
+        : _QueueNavigationAttempt(
+            isCurrent: () => intent == _viewerIntentGeneration &&
+                identical(occurrence, queueService.currentOccurrenceIdentity) &&
+                isRequestActive?.call() != false,
+            advancePastPreroll: (_) {},
+          );
     await _playCurrentItem(
       startPosition: startPosition,
       enableDirectPlay: enableDirectPlay,
       enableDirectStream: enableDirectStream,
       enableTranscoding: enableTranscoding,
       autoPlay: autoPlay,
+      queueNavigation: navigation,
     );
+    final cleanupFailure = navigation?.cleanupFailure;
+    if (cleanupFailure != null) {
+      Error.throwWithStackTrace(cleanupFailure.$1, cleanupFailure.$2);
+    }
   }
 
   Future<void> startQueuedPlayback({
@@ -4402,6 +4530,18 @@ class PlaybackManager implements AudioOwnable {
 
     _startProgressTimer();
     queueNavigation?.readySessionToken = sessionToken;
+    final playlistOccurrence = queueService.currentOccurrenceIdentity;
+    if (_playlistOwner != null && playlistOccurrence != null &&
+        queueService.origin != null && onPlaylistPlayback != null) {
+      _clearPlaylistReady();
+      _playlistReady = (session: sessionToken, occurrence: playlistOccurrence);
+      unawaited(_emitPlaylistPlayback(PlaylistPlaybackEvent.ready, position: startPosition));
+      _playlistTimer = Timer.periodic(const Duration(seconds: 20), (_) {
+        if (!_viewerPaused && (_backend?.isPlaying ?? false)) {
+          unawaited(checkpointPlaylistPlayback());
+        }
+      });
+    }
     _setBringupState(
       PlaybackBringupState(
         phase: PlaybackBringupPhase.ready,
@@ -4699,10 +4839,15 @@ class PlaybackManager implements AudioOwnable {
   }
 
   Future<void> pause() async {
+    final session = _playbackSessionToken;
+    final intent = _viewerIntentGeneration;
     _viewerPaused = true;
     _viewerPausedAt = clock();
     if (await _maybeIntercept(TransportAction.pause)) return;
     await _backend?.pause();
+    if (session == _playbackSessionToken && intent == _viewerIntentGeneration) {
+      unawaited(checkpointPlaylistPlayback());
+    }
   }
 
   Future<bool> _waitForMediaReady({
@@ -4794,6 +4939,8 @@ class PlaybackManager implements AudioOwnable {
   }
 
   Future<void> seekTo(Duration position) async {
+    final session = _playbackSessionToken;
+    final intent = _viewerIntentGeneration;
     if (await _maybeIntercept(TransportAction.seek, position: position)) return;
     _heldAutoNextCompletion = null;
     _lastKnownPosition = position;
@@ -4831,6 +4978,9 @@ class PlaybackManager implements AudioOwnable {
       return;
     }
     await _backend?.seekTo(_playerPosition(position));
+    if (session == _playbackSessionToken && intent == _viewerIntentGeneration) {
+      unawaited(checkpointPlaylistPlayback());
+    }
   }
 
   /// A seek the stream can't do itself: the resolver replans at [position]
@@ -5090,11 +5240,17 @@ class PlaybackManager implements AudioOwnable {
   bool get canEditQueue => canChangeQueueModes && _legacyQueueSelectionOwner == null &&
       queueService.currentOccurrenceIdentity != null;
 
-  bool tryMoveQueueOccurrence(Object identity, {Object? before, required int expectedRevision}) =>
-      canEditQueue && queueService.moveOccurrence(identity, before: before, expectedRevision: expectedRevision);
+  bool tryMoveQueueOccurrence(Object identity, {Object? before, required int expectedRevision}) {
+    final moved = canEditQueue && queueService.moveOccurrence(identity, before: before, expectedRevision: expectedRevision);
+    if (moved) unawaited(checkpointPlaylistPlayback());
+    return moved;
+  }
 
-  bool tryRemoveQueueOccurrence(Object identity, {required int expectedRevision}) =>
-      canEditQueue && queueService.removeOccurrence(identity, expectedRevision: expectedRevision);
+  bool tryRemoveQueueOccurrence(Object identity, {required int expectedRevision}) {
+    final removed = canEditQueue && queueService.removeOccurrence(identity, expectedRevision: expectedRevision);
+    if (removed) unawaited(checkpointPlaylistPlayback());
+    return removed;
+  }
 
   bool tryToggleQueueShuffle() {
     if (!canChangeQueueModes || queueService.length < 2) return false;
@@ -5112,6 +5268,7 @@ class PlaybackManager implements AudioOwnable {
     queueService.toggleRepeat();
     state.setRepeatMode(queueService.repeatMode);
     unawaited(_syncBackendRepeatModeIfSupported());
+    unawaited(checkpointPlaylistPlayback());
   }
 
   Future<void> _syncBackendRepeatModeIfSupported() async {
@@ -5125,6 +5282,7 @@ class PlaybackManager implements AudioOwnable {
   void toggleShuffle() {
     queueService.toggleShuffle();
     state.setShuffled(queueService.isShuffled);
+    unawaited(checkpointPlaylistPlayback());
   }
 
   /// Runs a track change with progress reporting paused, so a progress tick
@@ -6259,6 +6417,7 @@ class PlaybackManager implements AudioOwnable {
   _QueuePlaybackLease? _queuePlaybackLease;
 
   void _releaseQueue() {
+    _playlistOwner = null;
     _forceTranscodeForQueue = false;
     _directPlayAllowedForQueue = true;
     _streamFromServerForQueue = false;
@@ -6282,6 +6441,18 @@ class PlaybackManager implements AudioOwnable {
       if (!preserveSubtitleDelay) _resetSubtitleDelaySession();
       return stopped;
     }
+
+    // A stop that keeps the queue (background, server end, failures, item
+    // transitions) still saves where the ready occurrence was; once the queue
+    // has moved on, that occurrence is no longer current and nothing is saved.
+    final Future<void> checkpoint;
+    if (skipQueueChange) {
+      unawaited(_emitPlaylistPlayback(PlaylistPlaybackEvent.checkpoint));
+      checkpoint = Future<void>.value();
+    } else {
+      checkpoint = _emitPlaylistPlayback(PlaylistPlaybackEvent.departing);
+    }
+    _clearPlaylistReady();
 
     final stopFuture = (() async {
       if (expectedItem != null &&
@@ -6423,7 +6594,9 @@ class PlaybackManager implements AudioOwnable {
 
     _stopInFlight = stopFuture;
     try {
-      return await stopFuture;
+      final stopped = await stopFuture;
+      await checkpoint;
+      return stopped;
     } finally {
       if (identical(_stopInFlight, stopFuture)) {
         _stopInFlight = null;
@@ -6489,6 +6662,8 @@ class PlaybackManager implements AudioOwnable {
   }
 
   void dispose() {
+    _clearPlaylistReady();
+    _playlistOwner = null;
     _heldAutoNextCompletion = null;
     _legacyQueueSelectionOwner = null;
     _notifyQueueNavigationChanged();
