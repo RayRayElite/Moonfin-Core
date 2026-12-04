@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:drift/drift.dart';
 
 import 'playlist_session_model.dart';
@@ -40,6 +41,12 @@ class PlaylistSessionStore extends GeneratedDatabase {
 
   static const maxSessions = 256;
   static const maxTotalBytes = 64 * 1024 * 1024;
+
+  /// Bumped after a session is created or removed, so a page can show
+  /// whether its playlist has one.
+  final ValueNotifier<int> changes = ValueNotifier(0);
+
+  void _changed() => changes.value++;
 
   @override
   int get schemaVersion => 1;
@@ -96,7 +103,7 @@ class PlaylistSessionStore extends GeneratedDatabase {
     final key = session.key;
     final payload = session.encode();
     try {
-      return await _ownedTransaction(isCurrent, () async {
+      final lease = await _ownedTransaction(isCurrent, () async {
         if (!isCurrent()) return null;
         // The database-wide counter never recycles a lease after deletion.
         await customStatement('UPDATE playlist_generation SET value=value+1');
@@ -119,6 +126,8 @@ class PlaylistSessionStore extends GeneratedDatabase {
           generation,
         );
       });
+      if (lease != null) _changed();
+      return lease;
     } on _Superseded {
       return null;
     }
@@ -176,6 +185,7 @@ class PlaylistSessionStore extends GeneratedDatabase {
         Variable.withInt(sequence),
       ],
     );
+    if (count == 1) _changed();
     return count == 1;
   }
 
@@ -190,6 +200,7 @@ class PlaylistSessionStore extends GeneratedDatabase {
         Variable.withString(key.playlist),
       ],
     );
+    if (count == 1) _changed();
     return count == 1;
   }
 

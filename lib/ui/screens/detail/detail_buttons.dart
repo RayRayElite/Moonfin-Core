@@ -105,6 +105,18 @@ enum DetailButton {
     DetailButton.favorite,
   };
 
+  /// A playlist's Resume ([restart]'s slot) moved directly before Shuffle,
+  /// so the row reads Play, Resume, Shuffle. Applied only to the default
+  /// arrangement; an order the user chose is left as it is.
+  static List<DetailButton> resumeBeforeShuffle(List<DetailButton> order) {
+    final shuffle = order.indexOf(DetailButton.shuffle);
+    final resume = order.indexOf(DetailButton.restart);
+    if (shuffle < 0 || resume < 0 || resume < shuffle) return order;
+    return [...order]
+      ..removeAt(resume)
+      ..insert(shuffle, DetailButton.restart);
+  }
+
   /// The order Kids Mode puts them in. The saved arrangement belongs to the
   /// parent and is one of the things the mode sets aside, so the allow list's
   /// own order is the order.

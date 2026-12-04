@@ -6388,6 +6388,7 @@ class DetailActionButtonsState extends State<DetailActionButtons> {
   @override
   void dispose() {
     _downloadService?.removeListener(_onDownloadChanged);
+    _savedPlaylist?.dispose();
     _recordingOwners?.removeListener(_onOwnersChanged);
     _userSub?.cancel();
     _indexPrefetchTimer?.cancel();
@@ -7366,6 +7367,33 @@ class DetailActionButtonsState extends State<DetailActionButtons> {
   ///
   /// Kids Mode uses its own order rather than the saved arrangement, which
   /// belongs to the parent.
+  SavedPlaylistSessionStatus? _savedPlaylist;
+
+  /// Whether [origin] has a saved session, following it as it changes.
+  bool _watchSavedPlaylist(PlaylistQueueOrigin? origin) {
+    final current = _savedPlaylist;
+    final same =
+        current != null &&
+        origin != null &&
+        current.origin.serverId == origin.serverId &&
+        current.origin.userId == origin.userId &&
+        current.origin.playlistId == origin.playlistId;
+    if (!same) {
+      current
+        ?..removeListener(_onSavedPlaylistChanged)
+        ..dispose();
+      _savedPlaylist = origin == null
+          ? null
+          : (SavedPlaylistSessionStatus(origin)
+              ..addListener(_onSavedPlaylistChanged));
+    }
+    return _savedPlaylist?.saved ?? false;
+  }
+
+  void _onSavedPlaylistChanged() {
+    if (mounted) setState(() {});
+  }
+
   List<DetailButton> _orderedButtons(UserPreferences prefs) =>
       prefs.get(UserPreferences.kidsModeEnabled)
       ? DetailButton.kidsModeOrder
@@ -7717,6 +7745,16 @@ class DetailActionButtonsState extends State<DetailActionButtons> {
     final seerrTrailer = seerr?.state.bestTrailer;
     final seriesName = item.seriesName?.trim() ?? '';
 
+    final playlistOrigin = playlistQueueOriginFor(item);
+    final hasSavedPlaylist = _watchSavedPlaylist(playlistOrigin);
+    // Play, Resume, Shuffle for a playlist, unless the row was arranged.
+    final buttonOrder =
+        playlistOrigin != null &&
+            !prefs.get(UserPreferences.kidsModeEnabled) &&
+            prefs.get(detailButtonLayout.orderPreference).isEmpty
+        ? DetailButton.resumeBeforeShuffle(_orderedButtons(prefs))
+        : _orderedButtons(prefs);
+
     final byButton = <DetailButton, Widget>{
       if (_supportsShuffle(item) && shows(DetailButton.shuffle))
         DetailButton.shuffle: _DetailActionButton(
@@ -7726,13 +7764,17 @@ class DetailActionButtonsState extends State<DetailActionButtons> {
           icon: Icons.shuffle_rounded,
           onPressed: () => _shuffle(context, item),
         ),
-      if (playlistQueueOriginFor(item) case final playlistOrigin?)
-        DetailButton.restart: _DetailActionButton(
-          label: l10n.resume,
-          icon: Icons.history,
-          onPressed: () => showSavedPlaylistPlayback(context, origin: playlistOrigin),
-        )
-      else if (item.type == 'Series' ||
+      if (playlistOrigin != null) ...{
+        // Only a playlist with a saved session can resume; Restart and
+        // Dismiss sit behind it the way Play's advanced options do.
+        if (hasSavedPlaylist)
+          DetailButton.restart: _DetailActionButton(
+            label: l10n.resume,
+            icon: Icons.history,
+            onPressed: () => resumeSavedPlaylist(context, playlistOrigin),
+            onLongPress: () => showSavedPlaylistActions(context, playlistOrigin),
+          ),
+      } else if (item.type == 'Series' ||
           (isBoxSet
               ? !(boxSetAllWatched || boxSetAllUnwatched)
               : (hasProgress && !isPhoto)))
@@ -8097,7 +8139,7 @@ class DetailActionButtonsState extends State<DetailActionButtons> {
       ?primaryAction,
       ?extrasButton,
       ?collectionsButton,
-      for (final button in _orderedButtons(prefs)) ...[
+      for (final button in buttonOrder) ...[
         ?byButton[button],
         ?cancelByButton[button],
       ],
@@ -8108,7 +8150,7 @@ class DetailActionButtonsState extends State<DetailActionButtons> {
       if (primaryAction != null) 'primary',
       if (extrasButton != null) 'extras',
       if (collectionsButton != null) 'collections',
-      for (final button in _orderedButtons(prefs)) ...[
+      for (final button in buttonOrder) ...[
         if (byButton[button] != null) button,
         if (cancelByButton[button] != null) ('cancel', button),
       ],
@@ -8148,7 +8190,7 @@ class DetailActionButtonsState extends State<DetailActionButtons> {
 
     if (widget.nouveauStyle) {
       final orderedSecondary = <(Object, _DetailActionButton)>[
-        for (final detailButton in _orderedButtons(prefs)) ...[
+        for (final detailButton in buttonOrder) ...[
           if (byButton[detailButton] case final btn?)
             if (_actionForOverflow(context, btn) case final action?)
               (detailButton, action),
