@@ -157,6 +157,405 @@ double classicHomeRowOverlayClipTop({
   return (clipEdge - rowViewportTop).clamp(0.0, rowExtent);
 }
 
+/// Where Continue Playlists puts things, top to bottom: its title, its cards
+/// with room above for a focused one to grow, and the gap before the next
+/// row. Home sizes the row from this and lays it out from this, so the next
+/// row's title can't land on a card's text.
+typedef ContinuePlaylistsRowGeometry = ({
+  double header,
+  double headroom,
+  double cards,
+  double gap,
+  double extent,
+});
+
+/// The tallest artwork a Continue Playlists card shows: square playlist art.
+/// Taller artwork would only change this, since everything else is measured.
+const double _kContinuePlaylistsAspect = 1;
+
+/// The room [_titledRow]'s scroll buttons take: a compact [IconButton].
+final double _kTitledRowControlExtent =
+    kMinInteractiveDimension + VisualDensity.compact.baseSizeAdjustment.dy;
+
+TextStyle? _titledRowTitleStyle(BuildContext context) =>
+    Theme.of(context).textTheme.titleMedium?.copyWith(
+      color: AppColorScheme.onSurface,
+      fontWeight: FontWeight.w600,
+    );
+
+/// How tall [_titledRow]'s title takes up with no subtitle, measured with
+/// the font that draws it.
+double _titledRowHeaderHeight(
+  BuildContext context, {
+  required bool isRowsV2,
+  required bool controls,
+}) {
+  final painter = TextPainter(
+    text: TextSpan(text: 'Ag', style: _titledRowTitleStyle(context)),
+    textDirection: TextDirection.ltr,
+    textScaler: MediaQuery.textScalerOf(context),
+    maxLines: 1,
+  )..layout();
+  var line = painter.height;
+  painter.dispose();
+  if (controls) line = math.max(line, _kTitledRowControlExtent);
+  return (homeRowHeaderTop(isRowsV2) + line + (isRowsV2 ? 1 : 8))
+      .ceilToDouble();
+}
+
+@visibleForTesting
+ContinuePlaylistsRowGeometry continuePlaylistsRowGeometry(
+  BuildContext context, {
+  required double side,
+  required bool cardExpansion,
+  required bool isRowsV2,
+  required bool headerControls,
+  required double gap,
+}) {
+  final header = _titledRowHeaderHeight(
+    context,
+    isRowsV2: isRowsV2,
+    controls: headerControls,
+  );
+  final headroom = _focusHeadroom(
+    side / _kContinuePlaylistsAspect,
+    cardExpansion,
+  );
+  // The row's padding keeps 5 above and below the cards.
+  final cards =
+      5 +
+      headroom +
+      ContinuePlaylistCard.layoutHeight(
+        context,
+        side,
+        aspectRatio: _kContinuePlaylistsAspect,
+      ) +
+      5;
+  return (
+    header: header,
+    headroom: headroom,
+    cards: cards,
+    gap: gap,
+    extent: header + cards + gap,
+  );
+}
+
+/// The room under Continue Playlists' cards. It matches the 10 every row
+/// keeps under its cards plus the Row Padding setting, but never less than
+/// the cards themselves need: Modern rows count their padding from room their
+/// own cards keep for text, which these cards don't have spare.
+@visibleForTesting
+double continuePlaylistsRowGap({
+  required double scale,
+  required bool isRowsV2,
+  required bool expanded,
+  required double classicPadding,
+  required double modernPaddingAboveDefault,
+  double focusedRowShift = 0,
+}) {
+  var gap = 10 * scale;
+  if (!expanded) {
+    gap += isRowsV2 ? 20 * scale + modernPaddingAboveDefault : classicPadding;
+  }
+  return gap + focusedRowShift;
+}
+
+/// Whether Classic rows show the pinned info area above them.
+bool _homeRowInfoOverlayShown(UserPreferences prefs) {
+  if (PlatformDetection.useMobileUi) return false;
+  if (prefs.get(UserPreferences.homeRowsStyle).usesModernCards) return false;
+  return prefs.get(UserPreferences.homeRowInfoOverlay);
+}
+
+/// [continuePlaylistsRowGap] as Home's settings and this device have it.
+@visibleForTesting
+double continuePlaylistsHomeRowGap(
+  UserPreferences prefs, {
+  required double scale,
+}) {
+  final expanded = expandedHomeRows(prefs);
+  final modernAbove =
+      (prefs.get(UserPreferences.modernHomeRowsPadding) - 400.0).clamp(
+        -40.0,
+        200.0,
+      ) +
+      40.0;
+  return continuePlaylistsRowGap(
+    scale: scale,
+    isRowsV2: prefs.get(UserPreferences.homeRowsStyle).usesModernCards,
+    expanded: expanded,
+    classicPadding: classicRowPadding(prefs),
+    modernPaddingAboveDefault: PlatformDetection.useMobileUi
+        ? modernAbove / 2
+        : modernAbove,
+    // A focused TV row is pushed down this far inside its extent.
+    focusedRowShift:
+        PlatformDetection.isTV && !expanded && !_homeRowInfoOverlayShown(prefs)
+        ? _ContentRowsState._focusedRowExtraSpacing
+        : 0,
+  );
+}
+
+/// Continue Playlists' cards under its title, [geometry.cards] tall. Null in
+/// [cards] is the See All card.
+@visibleForTesting
+Widget continuePlaylistsCards(
+  BuildContext context, {
+  required ContinuePlaylistsRowGeometry geometry,
+  required double side,
+  required List<ContinuePlaylistEntry?> cards,
+  required Color focusColor,
+  required bool cardExpansion,
+  required double itemSpacing,
+  double leadingPadding = 0,
+  Key? rowKey,
+  String hubKey = 'home_continuePlaylists',
+  ScrollController? controller,
+  FocusNode? focusNode,
+  VoidCallback? onIndexChanged,
+  ValueChanged<bool>? onFocusChange,
+  LockedFocusVerticalNav? onVerticalNavigation,
+  VoidCallback? onLeftEdge,
+}) {
+  final l10n = AppLocalizations.of(context);
+  void open(ContinuePlaylistEntry? entry) => unawaited(
+    entry == null
+        ? showSavedPlaylistPlayback(context)
+        : openContinuePlaylist(context, entry),
+  );
+  void options(ContinuePlaylistEntry? entry) {
+    if (entry != null) {
+      unawaited(showContinuePlaylistEntryActions(context, entry));
+    }
+  }
+
+  return LockedFocusRow<ContinuePlaylistEntry?>(
+    key: rowKey,
+    items: cards,
+    itemKey: (entry, _) => entry?.key.playlist ?? '\u0000see-all',
+    hubKey: hubKey,
+    controller: controller,
+    focusNode: focusNode,
+    height: geometry.cards,
+    itemExtent: side,
+    itemSpacing: itemSpacing,
+    leadingPadding: leadingPadding,
+    clipBehavior: cardExpansion ? Clip.none : Clip.hardEdge,
+    padding: EdgeInsets.fromLTRB(
+      _ContentRowsState._kHomeRowLabelInset,
+      5 + geometry.headroom,
+      20,
+      5,
+    ),
+    onIndexChanged: (_, _) => onIndexChanged?.call(),
+    onFocusChange: onFocusChange,
+    onVerticalNavigation: onVerticalNavigation,
+    onLeftEdge: onLeftEdge,
+    onTap: (_, entry) => open(entry),
+    onLongPress: (_, entry) => options(entry),
+    itemBuilder: (ctx, entry, idx, isFocused) => Align(
+      alignment: Alignment.bottomCenter,
+      child: entry == null
+          ? MediaCard(
+              title: l10n.seeAll,
+              itemType: 'Playlist',
+              width: side,
+              aspectRatio: _kContinuePlaylistsAspect,
+              focusColor: focusColor,
+              cardFocusExpansion: cardExpansion,
+              externalIsFocused: isFocused,
+              onTap: () => open(null),
+            )
+          : ContinuePlaylistCard(
+              entry: entry,
+              width: side,
+              aspectRatio: _kContinuePlaylistsAspect,
+              focused: isFocused,
+              focusColor: focusColor,
+              cardFocusExpansion: cardExpansion,
+              onTap: () => open(entry),
+              onLongPress: () => options(entry),
+            ),
+    ),
+  );
+}
+
+/// A Home row title over [child], laid out as Home does, for tests that
+/// measure rows.
+@visibleForTesting
+Widget homeTitledRowForTest(
+  BuildContext context, {
+  required String title,
+  required bool isRowsV2,
+  required bool showHeaderControls,
+  double? headerHeight,
+  required Widget child,
+}) => _titledRow(
+  context,
+  title: title,
+  isRowsV2: isRowsV2,
+  showHeaderControls: showHeaderControls,
+  onScrollBack: () {},
+  onScrollForward: () {},
+  headerHeight: headerHeight,
+  child: child,
+);
+
+/// A Home row's title over its cards. [headerHeight], when given, is the
+/// room the title takes, so a row that sizes itself from it lays out exactly.
+Widget _titledRow(
+  BuildContext context, {
+  Key? key,
+  required String title,
+  String? subtitle,
+  bool isWatchingNow = false,
+  required bool isRowsV2,
+  required bool showHeaderControls,
+  VoidCallback? onScrollBack,
+  VoidCallback? onScrollForward,
+  double? headerHeight,
+  required Widget child,
+}) {
+  return RepaintBoundary(
+    child: SingleChildScrollView(
+      physics: const NeverScrollableScrollPhysics(),
+      clipBehavior: Clip.none,
+      child: Column(
+        key: key,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          _sized(
+            headerHeight,
+            Padding(
+              padding: EdgeInsets.fromLTRB(
+                _ContentRowsState._kHomeRowLabelInset,
+                homeRowHeaderTop(isRowsV2),
+                8,
+                isWatchingNow ? 12.0 : (isRowsV2 ? 1 : 8),
+              ),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            if (isWatchingNow) ...[
+                              Icon(
+                                Icons.public,
+                                size: 18,
+                                color: AppColorScheme.onSurface,
+                              ),
+                              const SizedBox(width: 6),
+                            ],
+                            Flexible(
+                              child: Text(
+                                title,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: _titledRowTitleStyle(context),
+                              ),
+                            ),
+                          ],
+                        ),
+                        if (subtitle != null && subtitle.isNotEmpty) ...[
+                          const SizedBox(height: 2),
+                          Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              if (isWatchingNow) ...[
+                                Container(
+                                  width: 8,
+                                  height: 8,
+                                  decoration: const BoxDecoration(
+                                    color: Color(0xFF22C55E),
+                                    shape: BoxShape.circle,
+                                    boxShadow: [
+                                      BoxShadow(
+                                        color: Color(0xAA22C55E),
+                                        blurRadius: 5,
+                                        spreadRadius: 1.5,
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                                const SizedBox(width: 6),
+                              ],
+                              Flexible(
+                                child: isWatchingNow
+                                    ? _watchingNowSubtitle(subtitle)
+                                    : Text(
+                                        subtitle,
+                                        style: Theme.of(context)
+                                            .textTheme
+                                            .bodySmall
+                                            ?.copyWith(
+                                              color: AppColorScheme.onSurface
+                                                  .withValues(alpha: 0.95),
+                                              fontWeight: FontWeight.w600,
+                                              shadows: const [
+                                                Shadow(
+                                                  blurRadius: 4,
+                                                  color: Colors.black54,
+                                                ),
+                                              ],
+                                            ),
+                                      ),
+                              ),
+                            ],
+                          ),
+                        ],
+                      ],
+                    ),
+                  ),
+                  if (showHeaderControls) ...[
+                    Focus(
+                      canRequestFocus: false,
+                      skipTraversal: true,
+                      descendantsAreFocusable: false,
+                      child: IconButton(
+                        icon: const Icon(Icons.chevron_left),
+                        onPressed: () => onScrollBack?.call(),
+                        visualDensity: VisualDensity.compact,
+                      ),
+                    ),
+                    Focus(
+                      canRequestFocus: false,
+                      skipTraversal: true,
+                      descendantsAreFocusable: false,
+                      child: IconButton(
+                        icon: const Icon(Icons.chevron_right),
+                        onPressed: () => onScrollForward?.call(),
+                        visualDensity: VisualDensity.compact,
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          ),
+          child,
+        ],
+      ),
+    ),
+  );
+}
+Widget _sized(double? height, Widget child) =>
+    height == null ? child : SizedBox(height: height, child: child);
+
+Widget _watchingNowSubtitle(String subtitle) => Text(
+  subtitle,
+  style: TextStyle(
+    fontSize: 13.0,
+    fontWeight: FontWeight.w700,
+    color: AppColorScheme.onSurface.withValues(alpha: 0.95),
+  ),
+);
+
 class HomeScreen extends StatelessWidget {
   const HomeScreen({super.key});
 
@@ -2508,15 +2907,7 @@ class _ContentRowsState extends State<_ContentRows>
 
   PosterSize _homePosterSize() => widget.prefs.get(UserPreferences.posterSize);
 
-  bool _showHomeRowInfoOverlay() {
-    if (PlatformDetection.useMobileUi) {
-      return false;
-    }
-    if (_isHomeRowsStyleV2()) {
-      return false;
-    }
-    return widget.prefs.get(UserPreferences.homeRowInfoOverlay);
-  }
+  bool _showHomeRowInfoOverlay() => _homeRowInfoOverlayShown(widget.prefs);
 
   void _prefetchV2FocusedImage(
     AggregatedItem item, {
@@ -3234,6 +3625,11 @@ class _ContentRowsState extends State<_ContentRows>
     final prefs = widget.prefs;
     final posterSize = _homePosterSize();
 
+    if (row.rowType == HomeRowType.continuePlaylists && !row.isLoading) {
+      return _staticRowHeightCache[rowIndex] =
+          _continuePlaylistsGeometry(posterSize, prefs).extent;
+    }
+
     final desktopScale = _desktopUiScaleFactor();
     final metadataScale = desktopScale;
     final isRowsV2 = isHomeRowModern(row, prefs);
@@ -3241,9 +3637,7 @@ class _ContentRowsState extends State<_ContentRows>
     final platformScale = homeRowPlatformScale(desktopScale);
 
     double childHeight = 0.0;
-    if (row.rowType == HomeRowType.continuePlaylists) {
-      childHeight = _continuePlaylistsRowHeight(posterSize, prefs);
-    } else if (row.isLoading) {
+    if (row.isLoading) {
       if (row.rowType == HomeRowType.liveTv ||
           row.rowType == HomeRowType.watchParties ||
           row.rowType == HomeRowType.libraryTilesSmall) {
@@ -4429,10 +4823,8 @@ class _ContentRowsState extends State<_ContentRows>
         metadataScale: metadataScale,
       );
     } else if (row.rowType == HomeRowType.continuePlaylists) {
-      return _libraryRowExtent(
-        _continuePlaylistsRowHeight(posterSize, prefs),
-        metadataScale: metadataScale,
-      );
+      // All of it is the row's own, so a Classic row isn't nudged down.
+      return _continuePlaylistsGeometry(posterSize, prefs).extent;
     } else if (row.rowType == HomeRowType.liveTv ||
         row.rowType == HomeRowType.watchParties ||
         row.rowType == HomeRowType.libraryTilesSmall) {
@@ -5745,14 +6137,19 @@ class _ContentRowsState extends State<_ContentRows>
     );
   }
 
-  /// Square playlist cards with three lines of text under them.
-  double _continuePlaylistsRowHeight(PosterSize posterSize, UserPreferences prefs) {
-    final side = _squarePosterSide(posterSize);
-    // Plus the 5 above and below the cards that the row's padding takes.
-    return ContinuePlaylistCard.layoutHeight(context, side) +
-        _focusHeadroom(side, prefs.get(UserPreferences.cardFocusExpansion)) +
-        10;
-  }
+  /// Where Continue Playlists puts its title, cards and the gap under them,
+  /// as this screen's settings have it.
+  ContinuePlaylistsRowGeometry _continuePlaylistsGeometry(
+    PosterSize posterSize,
+    UserPreferences prefs,
+  ) => continuePlaylistsRowGeometry(
+    context,
+    side: _squarePosterSide(posterSize),
+    cardExpansion: prefs.get(UserPreferences.cardFocusExpansion),
+    isRowsV2: _isHomeRowsStyleV2(),
+    headerControls: _showsTitledRowControls(true),
+    gap: continuePlaylistsHomeRowGap(prefs, scale: _desktopUiScaleFactor()),
+  );
 
   /// Saved playlist sessions, most recently played first. Choosing a card
   /// resumes it; holding Select, a long press, right click or the menu key
@@ -5766,10 +6163,8 @@ class _ContentRowsState extends State<_ContentRows>
     required int rowIndex,
     required List<HomeRow> rows,
   }) {
-    final l10n = AppLocalizations.of(context);
+    final geometry = _continuePlaylistsGeometry(posterSize, widget.prefs);
     final side = _squarePosterSide(posterSize);
-    final headroom = _focusHeadroom(side, cardExpansion);
-    final rowHeight = _continuePlaylistsRowHeight(posterSize, widget.prefs);
     final all = widget.viewModel.continuePlaylistEntries;
     final shown = all.take(HomeViewModel.continuePlaylistsShown).toList();
     // Null is the See All card.
@@ -5777,38 +6172,26 @@ class _ContentRowsState extends State<_ContentRows>
       ...shown,
       if (all.length > shown.length) null,
     ];
-
-    void open(ContinuePlaylistEntry? entry) => unawaited(
-      entry == null
-          ? showSavedPlaylistPlayback(context)
-          : openContinuePlaylist(context, entry),
-    );
-
-    void options(ContinuePlaylistEntry? entry) {
-      if (entry != null) {
-        unawaited(showContinuePlaylistEntryActions(context, entry));
-      }
-    }
-
     return _buildTitledRow(
       key: _rowContainerKey(rowIndex),
-      title: l10n.continuePlaylists,
+      title: AppLocalizations.of(context).continuePlaylists,
       rowIndex: rowIndex,
       hasItems: cards.isNotEmpty,
-      height: rowHeight,
-      child: LockedFocusRow<ContinuePlaylistEntry?>(
-        key: _rowKey(rowIndex),
-        items: cards,
-        itemKey: (entry, _) => entry?.key.playlist ?? '\u0000see-all',
-        hubKey: _hubKeyForRow(row),
-        controller: _rowHorizontalController(rowIndex),
-        height: rowHeight,
-        itemExtent: side,
+      height: geometry.cards,
+      headerHeight: geometry.header,
+      child: continuePlaylistsCards(
+        context,
+        geometry: geometry,
+        side: side,
+        cards: cards,
+        focusColor: focusColor,
+        cardExpansion: cardExpansion,
         itemSpacing: _rowItemSpacing(side, cardExpansion),
         leadingPadding: _isHomeRowsStyleV2() ? _kHomeRowLabelInset : 0,
-        clipBehavior: cardExpansion ? Clip.none : Clip.hardEdge,
-        padding: EdgeInsets.fromLTRB(_kHomeRowLabelInset, 5 + headroom, 20, 5),
-        onIndexChanged: (_, _) => _onHomeRowTileFocused(null),
+        rowKey: _rowKey(rowIndex),
+        hubKey: _hubKeyForRow(row),
+        controller: _rowHorizontalController(rowIndex),
+        onIndexChanged: () => _onHomeRowTileFocused(null),
         onFocusChange: (has) => _onRowFocusTracked(rowIndex, has),
         onVerticalNavigation: (isUp) => _onRowVerticalNavigation(
           rowIndex: rowIndex,
@@ -5816,31 +6199,6 @@ class _ContentRowsState extends State<_ContentRows>
           isUp: isUp,
         ),
         onLeftEdge: _onRowLeftEdge,
-        onTap: (_, entry) => open(entry),
-        onLongPress: (_, entry) => options(entry),
-        itemBuilder: (ctx, entry, idx, isFocused) => Align(
-          alignment: Alignment.bottomCenter,
-          child: entry == null
-              ? MediaCard(
-                  title: l10n.seeAll,
-                  itemType: 'Playlist',
-                  width: side,
-                  aspectRatio: 1,
-                  focusColor: focusColor,
-                  cardFocusExpansion: cardExpansion,
-                  externalIsFocused: isFocused,
-                  onTap: () => open(null),
-                )
-              : ContinuePlaylistCard(
-                  entry: entry,
-                  width: side,
-                  focused: isFocused,
-                  focusColor: focusColor,
-                  cardFocusExpansion: cardExpansion,
-                  onTap: () => open(entry),
-                  onLongPress: () => options(entry),
-                ),
-        ),
       ),
     );
   }
@@ -6949,16 +7307,6 @@ class _ContentRowsState extends State<_ContentRows>
     ];
   }
 
-  Widget _buildWatchingNowSubtitle(BuildContext context, String subtitle) {
-    return Text(
-      subtitle,
-      style: TextStyle(
-        fontSize: 13.0,
-        fontWeight: FontWeight.w700,
-        color: AppColorScheme.onSurface.withValues(alpha: 0.95),
-      ),
-    );
-  }
 
   Widget _buildTitledRow({
     Key? key,
@@ -6968,134 +7316,24 @@ class _ContentRowsState extends State<_ContentRows>
     required int rowIndex,
     required bool hasItems,
     required double height,
+    double? headerHeight,
     required Widget child,
-  }) {
-    final isRowsV2 = _isHomeRowsStyleV2();
-    final showHeaderControls =
-        hasItems && PlatformDetection.useDesktopUi && !PlatformDetection.isTV;
-    return RepaintBoundary(
-      child: SingleChildScrollView(
-        physics: const NeverScrollableScrollPhysics(),
-        clipBehavior: Clip.none,
-        child: Column(
-          key: key,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          mainAxisSize: MainAxisSize.min,
-          children: [
-          Padding(
-            padding: EdgeInsets.fromLTRB(
-              _kHomeRowLabelInset,
-              homeRowHeaderTop(isRowsV2),
-              8,
-              isWatchingNow ? 12.0 : (isRowsV2 ? 1 : 8),
-            ),
-            child: Row(
-              children: [
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          if (isWatchingNow) ...[
-                            Icon(
-                              Icons.public,
-                              size: 18,
-                              color: AppColorScheme.onSurface,
-                            ),
-                            const SizedBox(width: 6),
-                          ],
-                          Flexible(
-                            child: Text(
-                              title,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: Theme.of(context).textTheme.titleMedium?.copyWith(
-                                color: AppColorScheme.onSurface,
-                                fontWeight: FontWeight.w600,
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
-                      if (subtitle != null && subtitle.isNotEmpty) ...[
-                        const SizedBox(height: 2),
-                        Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            if (isWatchingNow) ...[
-                              Container(
-                                width: 8,
-                                height: 8,
-                                decoration: const BoxDecoration(
-                                  color: Color(0xFF22C55E),
-                                  shape: BoxShape.circle,
-                                  boxShadow: [
-                                    BoxShadow(
-                                      color: Color(0xAA22C55E),
-                                      blurRadius: 5,
-                                      spreadRadius: 1.5,
-                                    ),
-                                  ],
-                                ),
-                              ),
-                              const SizedBox(width: 6),
-                            ],
-                            Flexible(
-                              child: isWatchingNow
-                                  ? _buildWatchingNowSubtitle(context, subtitle)
-                                  : Text(
-                                      subtitle,
-                                      style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                                        color: AppColorScheme.onSurface.withValues(
-                                          alpha: 0.95,
-                                        ),
-                                        fontWeight: FontWeight.w600,
-                                        shadows: const [
-                                          Shadow(blurRadius: 4, color: Colors.black54),
-                                        ],
-                                      ),
-                                    ),
-                            ),
-                          ],
-                        ),
-                      ],
-                    ],
-                  ),
-                ),
-                if (showHeaderControls) ...[
-                  Focus(
-                    canRequestFocus: false,
-                    skipTraversal: true,
-                    descendantsAreFocusable: false,
-                    child: IconButton(
-                      icon: const Icon(Icons.chevron_left),
-                      onPressed: () => _scrollHomeRowHorizontal(rowIndex, -480),
-                      visualDensity: VisualDensity.compact,
-                    ),
-                  ),
-                  Focus(
-                    canRequestFocus: false,
-                    skipTraversal: true,
-                    descendantsAreFocusable: false,
-                    child: IconButton(
-                      icon: const Icon(Icons.chevron_right),
-                      onPressed: () => _scrollHomeRowHorizontal(rowIndex, 480),
-                      visualDensity: VisualDensity.compact,
-                    ),
-                  ),
-                ],
-              ],
-            ),
-          ),
-          child,
-        ],
-      ),
-      ),
-    );
-  }
+  }) => _titledRow(
+    context,
+    key: key,
+    title: title,
+    subtitle: subtitle,
+    isWatchingNow: isWatchingNow,
+    isRowsV2: _isHomeRowsStyleV2(),
+    showHeaderControls: _showsTitledRowControls(hasItems),
+    onScrollBack: () => _scrollHomeRowHorizontal(rowIndex, -480),
+    onScrollForward: () => _scrollHomeRowHorizontal(rowIndex, 480),
+    headerHeight: headerHeight,
+    child: child,
+  );
+
+  static bool _showsTitledRowControls(bool hasItems) =>
+      hasItems && PlatformDetection.useDesktopUi && !PlatformDetection.isTV;
 
   static IconData _iconForCollectionType(String collectionType) {
     return switch (collectionType) {

@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:drift/native.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:get_it/get_it.dart';
 import 'package:moonfin/data/models/aggregated_item.dart';
@@ -14,8 +15,12 @@ import 'package:moonfin/playback/playlist_session_model.dart';
 import 'package:moonfin/playback/playlist_session_playback.dart';
 import 'package:moonfin/playback/playlist_session_restore.dart';
 import 'package:moonfin/playback/playlist_session_store.dart';
+import 'package:moonfin/ui/navigation/playlist_resume_loading.dart';
 import 'package:moonfin/ui/navigation/saved_playlist_playback.dart';
 import 'package:moonfin/ui/screens/detail/detail_buttons.dart';
+import 'package:moonfin/ui/widgets/overlay_sheet.dart';
+import 'package:moonfin/util/focus/open_popup.dart';
+import 'package:moonfin/ui/widgets/playback/player_loading_overlay.dart';
 import 'package:playback_core/playback_core.dart';
 import 'package:server_core/server_core.dart';
 
@@ -57,6 +62,7 @@ class _Sessions extends PlaylistSessionPlayback {
   Set<String> available = {'a', 'b'};
   int resolves = 0;
   Future<void>? gate;
+  Object? failure;
 
   @override
   Future<
@@ -65,6 +71,7 @@ class _Sessions extends PlaylistSessionPlayback {
   resolve(PlaylistSession saved, bool Function() wanted) async {
     resolves++;
     await gate;
+    if (failure case final error?) throw error;
     return (
       media: {
         for (final id in saved.itemIds.toSet())
@@ -224,36 +231,12 @@ void main() {
       expect(find.text('Unavailable'), findsOneWidget);
     });
 
-    for (final cancel in [false, true]) {
-      testWidgets(
-        'a slow load shows its progress${cancel ? ', and Cancel stops it' : ''}',
-        (tester) async {
-          final gate = Completer<void>();
-          sessions.gate = gate.future;
-          await host(tester, (context) {
-            ScaffoldMessenger.of(context)
-                .showSnackBar(const SnackBar(content: Text('earlier note')));
-            resumeSavedPlaylist(context, _p1);
-          });
-          await tester.tap(find.text('open'));
-          await tester.runAsync(
-            () => Future<void>.delayed(const Duration(milliseconds: 50)),
-          );
-          // The earlier note gives way, then the progress shows.
-          await tester.pump(const Duration(milliseconds: 500));
-          await tester.pump(const Duration(seconds: 1));
-          expect(find.text('Morning'), findsOneWidget);
-          if (cancel) {
-            await tester.tap(find.text('Cancel'));
-            await tester.pump(const Duration(seconds: 1));
-          }
-          gate.complete();
-          await settle(tester);
-          expect(find.text('Morning'), findsNothing);
-          expect(launched, hasLength(cancel ? 0 : 1));
-        },
-      );
-    }
+    testWidgets('a start whose items cannot be read says so', (tester) async {
+      sessions.failure = StateError('server');
+      await press(tester, (context) => resumeSavedPlaylist(context, _p1));
+      expect(find.text('Unavailable'), findsOneWidget);
+      expect(launched, isEmpty);
+    });
 
     testWidgets('leaving the page while it loads abandons the resume', (
       tester,
@@ -274,6 +257,220 @@ void main() {
       expect(launched, isEmpty);
       expect(find.text('elsewhere'), findsOneWidget);
     });
+  });
+
+  group('loading a large session', () {
+    /// Starts a resume that waits on [gate], past the point a slow load
+    /// shows. The loading animation never settles, so time is pumped.
+    Future<void> startSlow(
+      WidgetTester tester,
+      Completer<void> gate, {
+      PlaylistQueueOrigin origin = _p1,
+      void Function(BuildContext)? also,
+    }) async {
+      sessions.gate = gate.future;
+      await host(tester, (context) {
+        resumeSavedPlaylist(context, origin);
+        also?.call(context);
+      });
+      await tester.tap(find.text('open'));
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 20)),
+      );
+      await tester.pump(const Duration(milliseconds: 450));
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(find.byType(PlaylistResumeLoadingView), findsOneWidget);
+    }
+
+    Future<void> finish(WidgetTester tester, Completer<void> gate) async {
+      if (!gate.isCompleted) gate.complete();
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 20)),
+      );
+      await tester.pump(const Duration(milliseconds: 300));
+      await settle(tester);
+    }
+
+    testWidgets('a quick resume shows no loading screen', (tester) async {
+      await press(tester, (context) => resumeSavedPlaylist(context, _p1));
+      expect(find.byType(PlaylistResumeLoadingView), findsNothing);
+      expect(launched, hasLength(1));
+    });
+
+    testWidgets(
+      'a slow one shows the player loading animation, not a snackbar, '
+      'and clears it once playback starts',
+      (tester) async {
+        final gate = Completer<void>();
+        await startSlow(tester, gate);
+        expect(find.byType(PlaylistResumeLoadingView), findsOneWidget);
+        expect(find.byType(PlayerLoadingOverlay), findsOneWidget);
+        expect(find.text('MORNING'), findsOneWidget);
+        expect(find.byType(SnackBar), findsNothing);
+        // Cancel holds focus, so a remote can reach it at once.
+        final cancel = find.widgetWithText(OutlinedButton, 'Cancel');
+        expect(cancel, findsOneWidget);
+        expect(
+          Focus.of(tester.element(find.text('Cancel'))).hasPrimaryFocus,
+          isTrue,
+        );
+        await finish(tester, gate);
+        expect(find.byType(PlaylistResumeLoadingView), findsNothing);
+        expect(launched, hasLength(1));
+      },
+    );
+
+    testWidgets('Cancel stops the resume and clears the screen', (
+      tester,
+    ) async {
+      final gate = Completer<void>();
+      await startSlow(tester, gate);
+      await tester.tap(find.widgetWithText(OutlinedButton, 'Cancel'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(find.byType(PlaylistResumeLoadingView), findsNothing);
+      await finish(tester, gate);
+      expect(launched, isEmpty);
+      expect(find.text('Unavailable'), findsNothing);
+      // Nothing is left claimed: the next press resumes.
+      await tester.tap(find.text('open'));
+      await settle(tester);
+      expect(launched, hasLength(1));
+    });
+
+    for (final key in [
+      LogicalKeyboardKey.escape,
+      LogicalKeyboardKey.backspace,
+    ]) {
+      testWidgets('${key.keyLabel} cancels it too', (tester) async {
+        final gate = Completer<void>();
+        await startSlow(tester, gate);
+        await tester.sendKeyEvent(key);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 300));
+        expect(find.byType(PlaylistResumeLoadingView), findsNothing);
+        await finish(tester, gate);
+        expect(launched, isEmpty);
+      });
+    }
+
+    testWidgets(
+      'it is a popup the app-wide Back handling leaves to close itself',
+      (tester) async {
+        final gate = Completer<void>();
+        late BuildContext page;
+        await startSlow(tester, gate, also: (context) => page = context);
+        final root = Navigator.of(page, rootNavigator: true);
+        final popup = openPopupFor(
+          focus: FocusManager.instance.primaryFocus,
+          root: root,
+        );
+        expect(popup, isNotNull);
+        expect(
+          focusIsInside(FocusManager.instance.primaryFocus, popup!.route),
+          isTrue,
+        );
+        DialogBackSuppressor.newBackPress();
+        await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+        // Android's own route pop that follows the key is swallowed, so the
+        // page underneath stays.
+        expect(DialogBackSuppressor.consume(), isTrue);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 300));
+        expect(find.byType(PlaylistResumeLoadingView), findsNothing);
+        expect(find.text('open'), findsOneWidget);
+        await finish(tester, gate);
+        expect(launched, isEmpty);
+      },
+    );
+
+    testWidgets('a failure clears it and says so', (tester) async {
+      final gate = Completer<void>();
+      sessions.failure = StateError('server');
+      await startSlow(tester, gate);
+      expect(find.byType(PlaylistResumeLoadingView), findsOneWidget);
+      await finish(tester, gate);
+      expect(find.byType(PlaylistResumeLoadingView), findsNothing);
+      expect(find.text('Unavailable'), findsOneWidget);
+      expect(launched, isEmpty);
+    });
+
+    testWidgets('missing media is still asked about once it has loaded', (
+      tester,
+    ) async {
+      final gate = Completer<void>();
+      sessions.available = {'a'};
+      await startSlow(tester, gate);
+      await finish(tester, gate);
+      expect(find.byType(PlaylistResumeLoadingView), findsNothing);
+      expect(find.text('Resume & Skip'), findsOneWidget);
+      await tester.tap(find.text('Resume & Skip'));
+      await settle(tester);
+      expect(launched.single.missing, 1);
+    });
+
+    testWidgets('another resume pressed meanwhile starts nothing', (
+      tester,
+    ) async {
+      final gate = Completer<void>();
+      late BuildContext page;
+      await startSlow(tester, gate, also: (context) => page = context);
+      // As a second card pressed before the screen covered the page.
+      unawaited(
+        resumeSavedPlaylist(
+          page,
+          const PlaylistQueueOrigin(
+            serverId: 's',
+            userId: 'u',
+            playlistId: 'p2',
+          ),
+        ),
+      );
+      await tester.pump(const Duration(milliseconds: 300));
+      await finish(tester, gate);
+      expect(sessions.resolves, 1);
+      expect(launched, hasLength(1));
+      expect(find.byType(PlaylistResumeLoadingView), findsNothing);
+    });
+
+    testWidgets('a screen opened over it abandons the resume and clears it', (
+      tester,
+    ) async {
+      final gate = Completer<void>();
+      late BuildContext page;
+      await startSlow(tester, gate, also: (context) => page = context);
+      expect(find.byType(PlaylistResumeLoadingView), findsOneWidget);
+      unawaited(
+        Navigator.of(page).push(
+          MaterialPageRoute<void>(builder: (_) => const Text('elsewhere')),
+        ),
+      );
+      await tester.pump(const Duration(milliseconds: 500));
+      await finish(tester, gate);
+      expect(launched, isEmpty);
+      expect(find.byType(PlaylistResumeLoadingView), findsNothing);
+      expect(find.text('elsewhere'), findsOneWidget);
+    });
+  });
+
+  testWidgets('a player that never finishes opening does not block Resume', (
+    tester,
+  ) async {
+    // As when a jump elsewhere removes the player before its launch settles.
+    debugSavedPlaylistStart = (context, plan, source) {
+      launched.add(plan);
+      return Completer<bool>().future;
+    };
+    await press(tester, (context) => resumeSavedPlaylist(context, _p1));
+    expect(launched, hasLength(1));
+    await press(
+      tester,
+      (context) => resumeSavedPlaylist(
+        context,
+        const PlaylistQueueOrigin(serverId: 's', userId: 'u', playlistId: 'p2'),
+      ),
+    );
+    expect(launched, hasLength(2));
   });
 
   group('secondary actions', () {

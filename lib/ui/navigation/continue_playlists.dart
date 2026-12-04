@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
@@ -407,6 +408,7 @@ class ContinuePlaylistCard extends StatelessWidget {
     super.key,
     required this.entry,
     required this.width,
+    this.aspectRatio = 1,
     this.focused,
     this.focusNode,
     this.focusColor,
@@ -418,6 +420,9 @@ class ContinuePlaylistCard extends StatelessWidget {
   final ContinuePlaylistEntry entry;
   final double width;
 
+  /// The artwork's width over its height: square playlist art by default.
+  final double aspectRatio;
+
   /// Set when a row drives focus itself, as Home's rows do.
   final bool? focused;
   final FocusNode? focusNode;
@@ -426,25 +431,46 @@ class ContinuePlaylistCard extends StatelessWidget {
   final VoidCallback? onTap;
   final VoidCallback? onLongPress;
 
-  /// How tall a card of [width] lays out: square artwork and three lines.
-  static double layoutHeight(BuildContext context, double width) {
-    final base =
-        Theme.of(context).textTheme.bodySmall ?? const TextStyle(fontSize: 12);
-    final line =
-        MediaQuery.textScalerOf(context).scale(base.fontSize ?? 12) *
-            (base.height ?? 1.2) +
+  static TextStyle? _detailStyle(BuildContext context) =>
+      Theme.of(context).textTheme.bodySmall?.copyWith(color: Colors.white70);
+
+  /// The room each line under the title takes. Measured with the font that
+  /// draws it, so a font taller than the usual 1.2 line still fits.
+  static double detailLineHeight(BuildContext context) {
+    final style =
+        _detailStyle(context) ?? const TextStyle(fontSize: 12);
+    final painter = TextPainter(
+      text: TextSpan(text: 'Ag', style: style),
+      textDirection: TextDirection.ltr,
+      textScaler: MediaQuery.textScalerOf(context),
+      maxLines: 1,
+    )..layout();
+    final measured = painter.height;
+    painter.dispose();
+    final usual =
+        MediaQuery.textScalerOf(context).scale(style.fontSize ?? 12) *
+            (style.height ?? 1.2) +
         2;
-    return MediaCard.layoutHeight(
-          context,
-          width: width,
-          aspectRatio: 1,
-          hasSubtitle: true,
-        ) +
-        line +
-        // The gap MediaCard leaves above a subtitle widget, and room for
-        // rounding.
-        4;
+    return math.max(measured, usual).ceilToDouble();
   }
+
+  /// The gap [MediaCard] leaves between its title and a subtitle widget.
+  static const double _detailGap = 2;
+
+  /// How tall a card of [width] lays out: its artwork, the title and two
+  /// fixed lines. Exact, because every line sits in a box of this height.
+  static double layoutHeight(
+    BuildContext context,
+    double width, {
+    double aspectRatio = 1,
+  }) =>
+      MediaCard.layoutHeight(
+        context,
+        width: width,
+        aspectRatio: aspectRatio,
+      ) +
+      _detailGap +
+      2 * detailLineHeight(context);
 
   String? _imageUrl() {
     final playlist = entry.playlist;
@@ -471,9 +497,8 @@ class ContinuePlaylistCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final l10n = AppLocalizations.of(context);
     final summary = entry.summary;
-    final subtle = Theme.of(context).textTheme.bodySmall?.copyWith(
-      color: Colors.white70,
-    );
+    final subtle = _detailStyle(context);
+    final line = detailLineHeight(context);
     final remaining = entry.remaining;
     final details = summary == null
         ? l10n.unavailable
@@ -494,26 +519,29 @@ class ContinuePlaylistCard extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.start,
         mainAxisSize: MainAxisSize.min,
         children: [
-          Text(
+          for (final text in [
             entry.sourceUnavailable
                 ? l10n.playlistUnavailable
                 : entry.currentTitle ?? '',
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: subtle,
-          ),
-          Text(
             details,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: subtle,
-          ),
+          ])
+            SizedBox(
+              height: line,
+              width: width,
+              child: Text(
+                text,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                softWrap: false,
+                style: subtle,
+              ),
+            ),
         ],
       ),
       imageUrl: _imageUrl(),
       itemType: 'Playlist',
       width: width,
-      aspectRatio: 1,
+      aspectRatio: aspectRatio,
       playedPercentage: progress == null ? null : progress * 100,
       focusColor: focusColor,
       cardFocusExpansion: cardFocusExpansion,

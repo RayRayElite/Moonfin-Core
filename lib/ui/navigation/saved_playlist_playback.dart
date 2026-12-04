@@ -15,6 +15,7 @@ import '../widgets/focus/menu_action_row.dart';
 import '../widgets/overlay_sheet.dart';
 import 'destinations.dart';
 import 'playback_launcher.dart';
+import 'playlist_resume_loading.dart';
 
 /// Replaces the player launch in tests; returns whether playback started.
 @visibleForTesting
@@ -70,8 +71,8 @@ class _Scope {
       (server: server, user: user, playlist: playlist);
 }
 
-/// Sessions being resolved, so a repeated press does not start a second one.
-final _starting = <PlaylistSessionKey>{};
+/// Whether a saved session is being prepared to play.
+bool _preparing = false;
 
 void _tell(BuildContext context, String message) {
   if (context.mounted) {
@@ -89,30 +90,54 @@ Future<void> resumeSavedPlaylist(
 }) async {
   final scope = _Scope.of(origin);
   if (scope == null || !scope.scoped()) return;
-  final l10n = AppLocalizations.of(context);
-  final PlaylistSession? saved;
+  // One resume is prepared at a time: a second press, on this card or
+  // another, starts nothing. Held only until the player is launched, since
+  // the player's own launch slot guards that, and a player closed by a jump
+  // elsewhere may never finish launching.
+  if (_preparing) return;
+  _preparing = true;
+  var held = true;
+  void release() {
+    if (!held) return;
+    held = false;
+    _preparing = false;
+  }
+
   try {
-    saved = await scope.store.load(
-      origin.serverId,
-      origin.userId,
-      origin.playlistId,
-    );
-  } on FormatException {
-    // Cannot be restored, so the one useful choice is removing it.
-    if (context.mounted && scope.scoped()) {
-      await showSavedPlaylistActions(context, origin);
+    final l10n = AppLocalizations.of(context);
+    final PlaylistSession? saved;
+    try {
+      saved = await scope.store.load(
+        origin.serverId,
+        origin.userId,
+        origin.playlistId,
+      );
+    } on FormatException {
+      release();
+      // Cannot be restored, so the one useful choice is removing it.
+      if (context.mounted && scope.scoped()) {
+        await showSavedPlaylistActions(context, origin);
+      }
+      return;
+    } catch (_) {
+      if (context.mounted && scope.scoped()) _tell(context, l10n.unavailable);
+      return;
     }
-    return;
-  } catch (_) {
-    if (context.mounted && scope.scoped()) _tell(context, l10n.unavailable);
-    return;
+    if (!context.mounted || !scope.scoped()) return;
+    if (saved == null) {
+      _tell(context, l10n.noItemsFound);
+      return;
+    }
+    await _restoreOnce(
+      context,
+      scope,
+      saved,
+      restart: restart,
+      onLaunching: release,
+    );
+  } finally {
+    release();
   }
-  if (!context.mounted || !scope.scoped()) return;
-  if (saved == null) {
-    _tell(context, l10n.noItemsFound);
-    return;
-  }
-  await _restore(context, scope, saved, restart: restart);
 }
 
 /// Restart and Dismiss for [origin]'s saved session, opened from Resume the
@@ -341,77 +366,50 @@ Future<void> showSavedPlaylistPlayback(BuildContext context) async {
   await _act(context, scope, origin, action ?? _SavedAction.resume);
 }
 
-Future<void> _restore(
-  BuildContext context,
-  _Scope scope,
-  PlaylistSession saved, {
-  required bool restart,
-}) async {
-  final key = scope.key(saved.playlistId);
-  if (!_starting.add(key)) return;
-  try {
-    await _restoreOnce(context, scope, saved, restart: restart);
-  } finally {
-    _starting.remove(key);
-  }
-}
-
 Future<void> _restoreOnce(
   BuildContext context,
   _Scope scope,
   PlaylistSession saved, {
   required bool restart,
+  required VoidCallback onLaunching,
 }) async {
   final l10n = AppLocalizations.of(context);
   final sessions = scope.sessions;
   // Other playback advancing in the background does not cancel the resume;
   // starting this session replaces it as any explicit launch does.
   bool wanted() => context.mounted && scope.scoped();
-  // Until the player opens, leaving the page (into another player, say) or
-  // Cancel on the progress note abandons the resume.
+  // Until the player opens, leaving the page (into another player, say),
+  // Cancel or Back on the loading screen abandons the resume.
   final route = ModalRoute.of(context);
   var cancelled = false;
-  bool preparing() => !cancelled && wanted() && (route?.isCurrent ?? true);
+  PlaylistResumeLoading? loading;
+  final root = Navigator.maybeOf(context, rootNavigator: true);
+  // While the loading screen is up nothing may open over it; otherwise the
+  // page the resume started from must stay on top. A page in a nested
+  // navigator is checked either way, since what opens there draws under the
+  // loading screen.
+  bool onTop() {
+    final page = route;
+    if (page != null && page.navigator != root && !page.isCurrent) {
+      return false;
+    }
+    return loading?.isCurrent ?? page?.isCurrent ?? true;
+  }
+  bool preparing() => !cancelled && wanted() && onTop();
   final ({
     Map<String, AggregatedItem> media,
     bool sourceUnavailable,
     bool offline,
   })
   resolved;
-  final messenger = ScaffoldMessenger.maybeOf(context);
-  ScaffoldFeatureController<SnackBar, SnackBarClosedReason>? progress;
-  // Closing a snackbar that is not the one showing would hide another.
-  var showing = false;
   // Only a slow server shows it, so a quick resume stays one press.
   final slow = Timer(const Duration(milliseconds: 400), () {
     if (!preparing()) return;
-    if (messenger == null) return;
-    // Alone in the queue, so closing it later closes this one.
-    messenger
-      ..clearSnackBars()
-      ..removeCurrentSnackBar();
-    showing = true;
-    progress = messenger.showSnackBar(
-      SnackBar(
-        duration: _resolveTimeout,
-        content: Row(
-          children: [
-            const SizedBox.square(
-              dimension: 16,
-              child: CircularProgressIndicator(strokeWidth: 2),
-            ),
-            const SizedBox(width: 12),
-            Expanded(child: Text(saved.playlistName ?? l10n.resume)),
-          ],
-        ),
-        action: SnackBarAction(
-          label: l10n.cancel,
-          onPressed: () => cancelled = true,
-        ),
-      ),
+    loading = PlaylistResumeLoading.show(
+      context,
+      label: saved.playlistName ?? l10n.resume,
+      onCancel: () => cancelled = true,
     );
-    // Cancel, a swipe or a timeout already took it away.
-    progress!.closed.whenComplete(() => showing = false);
   });
   try {
     resolved = await sessions
@@ -422,7 +420,8 @@ Future<void> _restoreOnce(
     return;
   } finally {
     slow.cancel();
-    if (showing) progress?.close();
+    loading?.close();
+    loading = null;
   }
   if (!context.mounted || !preparing()) return;
   final plan = PlaylistSessionRestore.prepare(
@@ -483,9 +482,18 @@ Future<void> _restoreOnce(
   );
   try {
     final start = debugSavedPlaylistStart;
+    if (start != null) onLaunching();
     final opened = start != null
         ? await start(context, plan, source)
-        : await _launch(context, sessions, plan, source, wanted, scope.scoped);
+        : await _launch(
+            context,
+            sessions,
+            plan,
+            source,
+            wanted,
+            scope.scoped,
+            onLaunching,
+          );
     if (!opened && context.mounted && wanted()) {
       _tell(context, l10n.unavailable);
     }
@@ -504,35 +512,65 @@ Future<bool> _launch(
   PlaylistQueueOrigin source,
   bool Function() wanted,
   bool Function() scoped,
+  VoidCallback release,
 ) {
   final manager = sessions.manager;
   final selectedItem = plan.items[plan.order.occurrence];
+  final audio = selectedItem.isAudioLike;
+  // The video player opens before playback starts and its launch slot keeps
+  // a second one out, so another resume may prepare at once. Audio starts
+  // before its player opens, so this one stays the only resume until its
+  // playback has started or failed.
+  if (!audio) release();
   return launchPlayerWhilePreparing(
     context,
     manager: manager,
-    destination: selectedItem.isAudioLike
-        ? Destinations.audioPlayer
-        : Destinations.videoPlayer,
+    destination: audio ? Destinations.audioPlayer : Destinations.videoPlayer,
     startPlayback: (launch) async {
-      if (!wanted()) return false;
-      await runPlaybackStart(
-        launch,
-        () => manager.playItems(
-          plan.items,
-          source: source,
-          playlistOrder: plan.order,
-          startPosition: plan.position,
-          playlistSessionOwner: sessions.launchOwner(plan),
-          isRequestActive: () =>
-              scoped() && (launch?.isActive ?? context.mounted),
-        ),
-      );
-      // Still this launch's queue: a later launch installs its own source.
-      return identical(manager.queueService.origin, source) &&
-          (manager.bringupState.phase == PlaybackBringupPhase.ready ||
-              manager.playbackDeferredToExternalPlayer);
+      try {
+        return await _startPlaylist(
+          context,
+          sessions,
+          plan,
+          source,
+          wanted,
+          scoped,
+          launch,
+        );
+      } finally {
+        release();
+      }
     },
   );
+}
+
+Future<bool> _startPlaylist(
+  BuildContext context,
+  PlaylistSessionPlayback sessions,
+  PlaylistSessionRestore plan,
+  PlaylistQueueOrigin source,
+  bool Function() wanted,
+  bool Function() scoped,
+  PlaybackLaunchSession? launch,
+) async {
+  final manager = sessions.manager;
+  if (!wanted()) return false;
+  await runPlaybackStart(
+    launch,
+    () => manager.playItems(
+      plan.items,
+      source: source,
+      playlistOrder: plan.order,
+      startPosition: plan.position,
+      playlistSessionOwner: sessions.launchOwner(plan),
+      isRequestActive: () =>
+          scoped() && (launch?.isActive ?? context.mounted),
+    ),
+  );
+  // Still this launch's queue: a later launch installs its own source.
+  return identical(manager.queueService.origin, source) &&
+      (manager.bringupState.phase == PlaybackBringupPhase.ready ||
+          manager.playbackDeferredToExternalPlayer);
 }
 
 /// Whether [origin] has a saved session, kept current as sessions are
