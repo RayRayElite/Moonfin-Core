@@ -90,6 +90,19 @@ class QueueService {
     _items.map((entry) => (identity: entry as Object, item: entry.item)),
   );
 
+  /// Captures both orders together. Identities are live-only and must be
+  /// translated to snapshot-local identifiers before persistence.
+  ({List<({Object identity, dynamic item})> active,
+    List<({Object identity, dynamic item})> original,
+    Object? current, QueueSource? source, RepeatMode repeat, bool shuffled})
+  sessionSnapshot() {
+    List<({Object identity, dynamic item})> copy(List<_QueueOccurrence> entries) =>
+        List.unmodifiable(entries.map((e) => (identity: e as Object, item: e.item)));
+    return (active: copy(_items), original: copy(_originalOrder),
+        current: _currentOccurrence, source: _source,
+        repeat: _repeatMode, shuffled: _shuffled);
+  }
+
   /// B edits use an exact snapshot and an occurrence anchor, never clamped
   /// indices. Legacy [reorder] intentionally retains its existing contract.
   bool moveOccurrence(Object identity, {Object? before, required int expectedRevision}) {
