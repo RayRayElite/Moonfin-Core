@@ -437,9 +437,12 @@ class ItemDetailViewModel extends ChangeNotifier {
   /// How many entries the response that loaded [tracks] said a playlist has,
   /// and whether it came from the downloads catalog rather than the server.
   int? _tracksReported;
-  bool get playlistTracksMayBeIncomplete =>
-      (_tracksReported ?? 0) > _tracks.length;
   bool _tracksOffline = false;
+
+  bool get playlistTracksMayBeIncomplete {
+    final count = _tracksReported;
+    return count != null ? count > _tracks.length : !_tracksOffline && _tracks.isNotEmpty;
+  }
 
   ({
     AggregatedItem? item,

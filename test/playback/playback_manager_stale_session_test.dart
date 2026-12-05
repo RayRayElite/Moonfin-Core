@@ -532,6 +532,23 @@ void main() {
       });
     }
 
+    test('opening time is not playback progress for a nearly finished resume', () async {
+      final s = setUpManager();
+      var now = DateTime.utc(2026, 12, 4);
+      s.manager.clock = () => now;
+      s.backend.mediaDuration = const Duration(seconds: 2);
+      s.backend.onPlay = (_) => now = now.add(const Duration(seconds: 8));
+      await s.manager.playItems([{'Id': 'a', 'Type': 'Movie'}], source: origin,
+        startPosition: const Duration(milliseconds: 1900));
+      s.manager.autoAdvanceEnabled = false;
+      s.events.clear();
+      s.backend.currentPosition = const Duration(seconds: 2);
+      s.manager.state.setPosition(const Duration(seconds: 2));
+      s.backend.emitCompleted();
+      await Future<void>.delayed(Duration.zero);
+      expect(s.events.map((e) => e.$1), [PlaylistPlaybackEvent.checkpoint]);
+    });
+
     test('a playlist finale never fetches or plays the next season', () async {
       final s = setUpManager();
       var now = DateTime.utc(2026, 12, 4);

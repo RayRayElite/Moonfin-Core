@@ -147,7 +147,8 @@ class PlaybackManager implements AudioOwnable {
   /// first await. The owner is stable across transitions within this queue.
   Future<void> Function(PlaylistPlaybackEvent, Object, Duration)? onPlaylistPlayback;
   Object? _playlistOwner;
-  ({int session, Object occurrence})? _playlistReady;
+  ({int session, Object occurrence, DateTime at, Duration startPosition})?
+      _playlistReady;
   Timer? _playlistTimer;
 
   bool get _hasReadyPlaylist {
@@ -299,7 +300,6 @@ class PlaybackManager implements AudioOwnable {
   /// without waiting.
   Future<int?> Function()? savedAutoBitrateProvider;
   DateTime? _playbackStartTime;
-  Duration _completionStartPosition = Duration.zero;
   bool _waitingForMedia = false;
   SubtitleRendererMode _subtitleRendererMode = SubtitleRendererMode.native;
   bool _autoNextingValue = false;
@@ -1887,9 +1887,11 @@ class PlaybackManager implements AudioOwnable {
 
   static const _completionEndTolerance = Duration(seconds: 5);
 
-  bool _isStartupCompletion(DateTime? completedAt) =>
-      _playbackStartTime != null &&
-      (completedAt ?? clock()).difference(_playbackStartTime!).inSeconds < 5;
+  bool _isStartupCompletion(DateTime? completedAt) {
+    final startedAt = _hasReadyPlaylist ? _playlistReady!.at : _playbackStartTime;
+    return startedAt != null &&
+        (completedAt ?? clock()).difference(startedAt) < _completionEndTolerance;
+  }
 
   Duration get _completionPosition => _lastKnownPosition > state.position
       ? _lastKnownPosition : state.position;
@@ -1907,8 +1909,9 @@ class PlaybackManager implements AudioOwnable {
     }
     // During startup, trust exact EOF only if playback could have covered the
     // remaining media, including a short item or a resume just before its end.
-    final elapsed = (completedAt ?? clock()).difference(_playbackStartTime!);
-    final toPlay = duration - _completionStartPosition;
+    final ready = _playlistReady!;
+    final elapsed = (completedAt ?? clock()).difference(ready.at);
+    final toPlay = duration - ready.startPosition;
     return remaining <= Duration.zero && elapsed > Duration.zero &&
         toPlay > Duration.zero && toPlay.inMicroseconds <=
             elapsed.inMicroseconds * state.playbackSpeed;
@@ -4163,7 +4166,6 @@ class PlaybackManager implements AudioOwnable {
     }
 
     _playbackStartTime = clock();
-    _completionStartPosition = startPosition;
     _streamRecoveryInFlight = false;
     _suppressNextGenericBackendError = false;
     _lastPlayerErrorKind = null;
@@ -4573,7 +4575,12 @@ class PlaybackManager implements AudioOwnable {
     if (_playlistOwner != null && playlistOccurrence != null &&
         queueService.origin != null && onPlaylistPlayback != null) {
       _clearPlaylistReady();
-      _playlistReady = (session: sessionToken, occurrence: playlistOccurrence);
+      _playlistReady = (
+        session: sessionToken,
+        occurrence: playlistOccurrence,
+        at: clock(),
+        startPosition: startPosition,
+      );
       unawaited(_emitPlaylistPlayback(PlaylistPlaybackEvent.ready, position: startPosition));
       _playlistTimer = Timer.periodic(const Duration(seconds: 20), (_) {
         if (!_viewerPaused && (_backend?.isPlaying ?? false)) {
@@ -6420,7 +6427,6 @@ class PlaybackManager implements AudioOwnable {
     }
 
     _playbackStartTime = clock();
-    _completionStartPosition = startPosition;
     _waitingForMedia = true;
     ++_playbackSessionToken;
     final offlineStreams =

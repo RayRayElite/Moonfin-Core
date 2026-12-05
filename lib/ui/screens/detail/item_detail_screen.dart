@@ -10325,6 +10325,25 @@ class DetailActionButtonsState extends State<DetailActionButtons> {
     return (nextUnwatchedIndex >= 0 ? nextUnwatchedIndex : 0, Duration.zero);
   }
 
+  Future<List<AggregatedItem>> _readPlaylistView(
+    PlaylistQueueOrigin source,
+    PlaylistTrackView? view,
+    bool Function() wanted,
+  ) async {
+    final fallback = viewModel.playlistTracksMayBeIncomplete
+        ? null : widget.playlistTracksOverride ?? view?.call(viewModel.tracks) ?? viewModel.tracks;
+    if (fallback != null && shouldUseOfflineCatalog()) return fallback;
+    try {
+      final items = await GetIt.instance<PlaylistSessionPlayback>().freshItems(
+        source, wanted: wanted,
+      );
+      return view?.call(items) ?? items;
+    } catch (_) {
+      if (fallback != null && wanted() && shouldUseOfflineCatalog()) return fallback;
+      rethrow;
+    }
+  }
+
   Future<void> _playInternal(
     BuildContext context,
     AggregatedItem item, {
@@ -10960,11 +10979,10 @@ class DetailActionButtonsState extends State<DetailActionButtons> {
           case 'Playlist':
             var tracks = widget.playlistTracksOverride ?? viewModel.tracks;
             if (source is PlaylistQueueOrigin) {
-              final all = await GetIt.instance<PlaylistSessionPlayback>().freshItems(
-                source,
-                wanted: () => playlistInScope() && (launchSession?.isActive ?? context.mounted),
+              tracks = await _readPlaylistView(
+                source, applyPlaylistView,
+                () => playlistInScope() && (launchSession?.isActive ?? context.mounted),
               );
-              tracks = applyPlaylistView?.call(all) ?? all;
             } else if (tracks.isEmpty && widget.playlistTracksOverride == null) {
               final client = _clientForItem(item);
               final data = await client.itemsApi.getPlaylistItems(item.id);
@@ -11182,10 +11200,10 @@ class DetailActionButtonsState extends State<DetailActionButtons> {
       PlaylistPlaybackOrder? order;
       if (source is PlaylistQueueOrigin) {
         // Same eligibility as every other shuffle; the order is kept in full.
-        final all = await GetIt.instance<PlaylistSessionPlayback>().freshItems(
-          source, wanted: () => !launchGone(),
+        final items = await _readPlaylistView(
+          source, applyPlaylistView, () => !launchGone(),
         );
-        shuffled = (applyPlaylistView?.call(all) ?? all)
+        shuffled = items
             .where(isEligibleNextEpisodeCandidate)
             .toList();
         if (launchGone()) return null;
