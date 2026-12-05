@@ -1680,11 +1680,17 @@ class ItemDetailViewModel extends ChangeNotifier {
     if (entryId == null) return;
 
     final previousTracks = List<AggregatedItem>.from(_tracks);
+    final previousReported = _tracksReported;
     _tracks = _tracks.where((t) {
       final sameId = t.id == track.id;
       final sameEntry = _playlistEntryId(t) == entryId;
       return !(sameId && sameEntry);
     }).toList();
+    // The list is still the whole playlist, so its total follows at once.
+    if (previousReported != null) {
+      _tracksReported =
+          previousReported - (previousTracks.length - _tracks.length);
+    }
     notifyListeners();
 
     try {
@@ -1693,6 +1699,7 @@ class ItemDetailViewModel extends ChangeNotifier {
       await _reload();
     } catch (_) {
       _tracks = previousTracks;
+      _tracksReported = previousReported;
       notifyListeners();
     }
   }
