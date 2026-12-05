@@ -495,7 +495,7 @@ void main() {
       });
     }
 
-    for (final early in [Duration.zero, const Duration(seconds: 10)]) {
+    for (final early in [Duration.zero, const Duration(milliseconds: 100), const Duration(seconds: 10)]) {
       test('premature final EOF preserves the checkpoint with auto-advance off ($early)', () async {
         final s = setUpManager();
         var now = DateTime.utc(2026, 12, 4);
@@ -504,7 +504,7 @@ void main() {
         s.manager.autoAdvanceEnabled = false;
         s.events.clear();
         now = now.add(early);
-        final position = early == Duration.zero
+        final position = early < const Duration(seconds: 5)
             ? const Duration(minutes: 30) : const Duration(minutes: 2);
         s.backend.currentPosition = position;
         s.manager.state.setPosition(position);
@@ -514,21 +514,23 @@ void main() {
       });
     }
 
-    test('a short finale can complete during the startup window', () async {
-      final s = setUpManager();
-      var now = DateTime.utc(2026, 12, 4);
-      s.manager.clock = () => now;
-      s.backend.mediaDuration = const Duration(seconds: 2);
-      await s.manager.playItems([{'Id': 'a', 'Type': 'Movie'}], source: origin);
-      s.manager.autoAdvanceEnabled = false;
-      s.events.clear();
-      now = now.add(const Duration(seconds: 2));
-      s.backend.currentPosition = const Duration(seconds: 2);
-      s.manager.state.setPosition(const Duration(seconds: 2));
-      s.backend.emitCompleted();
-      await Future<void>.delayed(Duration.zero);
-      expect(s.events.map((e) => e.$1), [PlaylistPlaybackEvent.completed]);
-    });
+    for (final autoAdvance in [false, true]) {
+      test('a short finale can complete during startup (autoAdvance=$autoAdvance)', () async {
+        final s = setUpManager();
+        var now = DateTime.utc(2026, 12, 4);
+        s.manager.clock = () => now;
+        s.backend.mediaDuration = const Duration(seconds: 2);
+        await s.manager.playItems([{'Id': 'a', 'Type': 'Movie'}], source: origin);
+        s.manager.autoAdvanceEnabled = autoAdvance;
+        s.events.clear();
+        now = now.add(const Duration(seconds: 2));
+        s.backend.currentPosition = const Duration(seconds: 2);
+        s.manager.state.setPosition(const Duration(seconds: 2));
+        s.backend.emitCompleted();
+        await Future<void>.delayed(Duration.zero);
+        expect(s.events.map((e) => e.$1), [PlaylistPlaybackEvent.completed]);
+      });
+    }
 
     test('a playlist finale never fetches or plays the next season', () async {
       final s = setUpManager();

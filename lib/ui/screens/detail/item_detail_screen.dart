@@ -18583,6 +18583,15 @@ class _AlbumActions extends StatefulWidget {
 class _AlbumActionsState extends State<_AlbumActions> {
   int _launchGeneration = 0;
 
+  @override
+  void didUpdateWidget(covariant _AlbumActions oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.item.id != widget.item.id ||
+        oldWidget.item.serverId != widget.item.serverId) {
+      ++_launchGeneration;
+    }
+  }
+
   void _playAndOpen(
     BuildContext context,
     PlaybackManager manager,
@@ -18591,6 +18600,8 @@ class _AlbumActionsState extends State<_AlbumActions> {
     PlaylistQueueOrigin? origin,
     bool Function()? inScope,
   }) {
+    final request = ++_launchGeneration;
+    final source = origin ?? queueSourceFor(widget.item);
     final isAudioQueue = queue.every(_isAudioItem);
     unawaited(() async {
       try {
@@ -18605,9 +18616,10 @@ class _AlbumActionsState extends State<_AlbumActions> {
               launchSession,
               () => manager.playItems(
                 queue,
-                source: origin ?? queueSourceFor(widget.item),
+                source: source,
                 playlistOrder: playlistOrder,
-                isRequestActive: () => (inScope?.call() ?? true) &&
+                isRequestActive: () => request == _launchGeneration &&
+                    (inScope?.call() ?? true) &&
                     (launchSession?.isActive ?? context.mounted),
               ),
             );
@@ -18640,25 +18652,40 @@ class _AlbumActionsState extends State<_AlbumActions> {
     ));
     final request = ++_launchGeneration;
     final route = ModalRoute.of(context);
-    final playlistId = widget.item.id;
-    final serverId = widget.item.serverId;
-    bool requestActive() => request == _launchGeneration && inScope();
-    bool wanted() => context.mounted && requestActive() &&
-        (route?.isCurrent ?? true) && widget.item.id == playlistId &&
-        widget.item.serverId == serverId;
+    final root = Navigator.maybeOf(context, rootNavigator: true);
+    final routes = <ModalRoute<dynamic>>[?route];
+    var navigator = route?.navigator;
+    while (navigator != null && navigator != root) {
+      final host = ModalRoute.of(navigator.context);
+      if (host == null || identical(host.navigator, navigator)) break;
+      routes.add(host);
+      navigator = host.navigator;
+    }
+    bool wanted() => context.mounted && request == _launchGeneration &&
+        inScope() && routes.every((route) => route.isCurrent);
+    final fallback = widget.playlistTracksMayBeIncomplete ? null : widget.tracks;
     void tell(String message) => ScaffoldMessenger.maybeOf(context)
         ?.showSnackBar(SnackBar(content: Text(message)));
+    Future<List<AggregatedItem>> readQueue() async {
+      if (fallback != null && shouldUseOfflineCatalog()) return fallback;
+      try {
+        return view(await sessions.freshItems(origin, wanted: wanted));
+      } catch (_) {
+        if (fallback != null && wanted() && shouldUseOfflineCatalog()) {
+          return fallback;
+        }
+        rethrow;
+      }
+    }
     try {
-      final queue = shouldUseOfflineCatalog() && !widget.playlistTracksMayBeIncomplete
-          ? widget.tracks
-          : view(await sessions.freshItems(origin, wanted: wanted));
+      final queue = await readQueue();
       if (!context.mounted || !wanted()) return;
       if (queue.isEmpty) {
         tell(AppLocalizations.of(context).noItemsFound);
         return;
       }
       _playAndOpen(context, manager, queue,
-        origin: origin, inScope: requestActive,
+        origin: origin, inScope: inScope,
         playlistOrder: shuffle ? PlaylistPlaybackOrder.freshShuffle(
           queue.length, repeat: manager.queueService.repeatMode,
         ) : null,

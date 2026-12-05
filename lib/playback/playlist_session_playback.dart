@@ -57,7 +57,7 @@ class PlaylistSessionPlayback {
     final items = <AggregatedItem>[];
     var offset = 0;
     while (true) {
-      final data = await client.itemsApi.getPlaylistItems(
+      final data = await onlineClientOf(client).itemsApi.getPlaylistItems(
         origin.playlistId, startIndex: offset, limit: pageSize,
       );
       if (!inScope()) throw StateError('Playlist scope changed');

@@ -299,6 +299,7 @@ class PlaybackManager implements AudioOwnable {
   /// without waiting.
   Future<int?> Function()? savedAutoBitrateProvider;
   DateTime? _playbackStartTime;
+  Duration _completionStartPosition = Duration.zero;
   bool _waitingForMedia = false;
   SubtitleRendererMode _subtitleRendererMode = SubtitleRendererMode.native;
   bool _autoNextingValue = false;
@@ -1835,7 +1836,8 @@ class PlaybackManager implements AudioOwnable {
       });
       return;
     }
-    if (_isStartupCompletion(completedAt)) {
+    if (_isStartupCompletion(completedAt) &&
+        (!_hasReadyPlaylist || !_isNearNaturalEnd(completedAt))) {
       _logCompletion('too-soon');
       return;
     }
@@ -1903,10 +1905,13 @@ class PlaybackManager implements AudioOwnable {
     if (!_isStartupCompletion(completedAt)) {
       return remaining <= _completionEndTolerance;
     }
-    // Ignore immediate backend EOF, even if it reports a position at the end.
-    // Once playback has had time to progress, a short finale can really end.
-    return (completedAt ?? clock()).isAfter(_playbackStartTime!) &&
-        remaining <= Duration.zero;
+    // During startup, trust exact EOF only if playback could have covered the
+    // remaining media, including a short item or a resume just before its end.
+    final elapsed = (completedAt ?? clock()).difference(_playbackStartTime!);
+    final toPlay = duration - _completionStartPosition;
+    return remaining <= Duration.zero && elapsed > Duration.zero &&
+        toPlay > Duration.zero && toPlay.inMicroseconds <=
+            elapsed.inMicroseconds * state.playbackSpeed;
   }
 
   /// Which branch of [_onTrackCompleted] ran, and the state it decided on.
@@ -3166,6 +3171,7 @@ class PlaybackManager implements AudioOwnable {
     if (queueService.repeatMode != RepeatMode.none) return false;
 
     final revision = queueService.revision;
+    final session = _playbackSessionToken;
     final completedOccurrence = queueService.currentOccurrenceIdentity;
     final completedItem = queueService.currentItem;
     final completedIndex = queueService.currentIndex;
@@ -3187,6 +3193,7 @@ class PlaybackManager implements AudioOwnable {
     }
 
     if (nextSeasonItems.isEmpty || queueService.source?.kind == QueueSourceKind.playlist ||
+        session != _playbackSessionToken ||
         queueService.revision != revision ||
         !identical(queueService.currentOccurrenceIdentity, completedOccurrence)) {
       return false;
@@ -3199,6 +3206,7 @@ class PlaybackManager implements AudioOwnable {
   }
 
   void _preFetchNextSeasonIfNeeded() async {
+    final snapshotSession = _playbackSessionToken;
     final snapshotRevision = queueService.revision;
     final snapshotOccurrence = queueService.currentOccurrenceIdentity;
     final provider = _nextSeasonItemsProvider;
@@ -3221,7 +3229,8 @@ class PlaybackManager implements AudioOwnable {
         currentIndex,
       );
       if (nextSeasonItems.isNotEmpty) {
-        if (queueService.revision == snapshotRevision &&
+        if (_playbackSessionToken == snapshotSession &&
+            queueService.revision == snapshotRevision &&
             identical(queueService.currentOccurrenceIdentity, snapshotOccurrence) &&
             queueService.currentItem == currentItem &&
             queueService.currentIndex == currentIndex &&
@@ -4154,6 +4163,7 @@ class PlaybackManager implements AudioOwnable {
     }
 
     _playbackStartTime = clock();
+    _completionStartPosition = startPosition;
     _streamRecoveryInFlight = false;
     _suppressNextGenericBackendError = false;
     _lastPlayerErrorKind = null;
@@ -6410,6 +6420,7 @@ class PlaybackManager implements AudioOwnable {
     }
 
     _playbackStartTime = clock();
+    _completionStartPosition = startPosition;
     _waitingForMedia = true;
     ++_playbackSessionToken;
     final offlineStreams =
