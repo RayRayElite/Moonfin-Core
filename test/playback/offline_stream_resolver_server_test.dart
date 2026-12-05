@@ -1,5 +1,7 @@
 import 'dart:io';
 
+import 'package:drift/drift.dart' show DatabaseConnection;
+import 'package:drift/native.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:moonfin/data/database/offline_database.dart';
 import 'package:moonfin/data/repositories/offline_repository.dart';
@@ -24,18 +26,9 @@ DownloadedItem _row(String server, String path) => DownloadedItem(
 class _Repo extends Fake implements OfflineRepository {
   _Repo(this.rows);
   final List<DownloadedItem> rows;
-  final marked = <String>[];
 
   @override
   Future<List<DownloadedItem>> getItemsWithId(String itemId) async => rows;
-
-  @override
-  Future<void> updateDownloadStatus(
-    String itemId,
-    int status, {
-    double? progress,
-    String? error,
-  }) async => marked.add(itemId);
 }
 
 void main() {
@@ -63,27 +56,23 @@ void main() {
   });
 
   test(
-    'a missing file is still marked unless another server shares the id',
+    'a missing file only marks the resolved server row with a shared id',
     () async {
+      final db = OfflineDatabase(DatabaseConnection(NativeDatabase.memory()));
+      addTearDown(db.close);
+      final repo = OfflineRepository(db);
       final missing = '${directory.path}/gone.mp4';
-      final own = _Repo([_row('a', missing)]);
+      await db.into(db.downloadedItems).insert(_row('a', missing));
+      await db.into(db.downloadedItems).insert(_row('b', missing));
       expect(
-        await OfflineStreamResolver(own)
-            .resolve('42', matchesServer: (server) => server == 'a'),
-        isNull,
-      );
-      expect(own.marked, ['42']);
-
-      final shared = _Repo([_row('a', missing), _row('b', missing)]);
-      expect(
-        await OfflineStreamResolver(shared)
+        await OfflineStreamResolver(repo)
             .resolve('42', matchesServer: (server) => server == 'a'),
         isNull,
       );
       expect(
-        shared.marked,
-        isEmpty,
-        reason: "the update would also hit server b's row",
+        {for (final row in await repo.getItemsWithId('42'))
+          row.serverId: row.downloadStatus},
+        {'a': 3, 'b': 2},
       );
     },
   );

@@ -63,11 +63,7 @@ class OfflineStreamResolver {
 
     final file = File(item.localFilePath!);
     if (!await file.exists()) {
-      // The status update is keyed by item id alone; never let it reach
-      // another server's download of the same id.
-      if (rows == null || rows.every((row) => matchesServer!(row.serverId))) {
-        await _offlineRepo.updateDownloadStatus(itemId, 3, error: 'File not found');
-      }
+      await _offlineRepo.markDownloadFileMissing(item);
       return null;
     }
 
