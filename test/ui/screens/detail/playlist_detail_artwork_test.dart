@@ -1,6 +1,9 @@
 import 'dart:async';
+import 'dart:io';
+import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:get_it/get_it.dart';
 import 'package:mocktail/mocktail.dart';
@@ -67,7 +70,8 @@ class _ItemsApi extends Mock implements ItemsApi {
   }) async => {'Items': const [], 'TotalRecordCount': 0};
 }
 
-/// Each artwork URL names the item and its image tag.
+/// Each artwork URL names the item and its image tag. A tag of [_files]
+/// is served from that real image file instead.
 class _ImageApi extends Fake implements ImageApi {
   @override
   String getPrimaryImageUrl(
@@ -75,7 +79,7 @@ class _ImageApi extends Fake implements ImageApi {
     int? maxWidth,
     int? maxHeight,
     String? tag,
-  }) => 'http://test-server/$itemId/$tag';
+  }) => _files[tag] ?? 'http://test-server/$itemId/$tag';
 
   @override
   dynamic noSuchMethod(Invocation invocation) => 'http://test-server/image';
@@ -98,6 +102,23 @@ class _ThemeMusic extends Fake implements ThemeMusicService {
 
   @override
   Future<void> playForItem(AggregatedItem item) async {}
+}
+
+/// Real image files by tag, written once for the bounds tests.
+final _files = <String, String>{};
+
+Future<String> _writeImage(Directory dir, String name, int w, int h) async {
+  final recorder = ui.PictureRecorder();
+  Canvas(recorder).drawRect(
+    Rect.fromLTWH(0, 0, w.toDouble(), h.toDouble()),
+    Paint()..color = const Color(0xFF3366CC),
+  );
+  final image = await recorder.endRecording().toImage(w, h);
+  final png = await image.toByteData(format: ui.ImageByteFormat.png);
+  image.dispose();
+  final file = File('${dir.path}/$name.png');
+  await file.writeAsBytes(png!.buffer.asUint8List());
+  return file.path;
 }
 
 Map<String, dynamic> _playlist(String tag) => {
@@ -162,15 +183,20 @@ void main() {
     await tearDownBottomNav();
   });
 
-  Future<void> pumpPlaylist(WidgetTester tester) async {
+  Future<void> pumpPlaylist(
+    WidgetTester tester, {
+    InterfaceLayout layout = InterfaceLayout.tv,
+    DetailScreenStyle style = DetailScreenStyle.classic,
+    String tag = 'old',
+  }) async {
     tester.view.devicePixelRatio = 1;
     tester.view.physicalSize = const Size(1920, 1080);
     addTearDown(tester.view.reset);
-    PlatformDetection.setInterfaceLayout(InterfaceLayout.tv);
-    await prefs.set(
-      UserPreferences.detailScreenStyle,
-      DetailScreenStyle.classic,
+    PlatformDetection.setInterfaceLayout(layout);
+    addTearDown(
+      () => PlatformDetection.setInterfaceLayout(InterfaceLayout.automatic),
     );
+    await prefs.set(UserPreferences.detailScreenStyle, style);
     await tester.pumpWidget(
       MaterialApp(
         theme: AppTheme.buildTheme(ThemeRegistry.active),
@@ -179,7 +205,7 @@ void main() {
         home: const ItemDetailScreen(itemId: 'pl-1', serverId: 'srv1'),
       ),
     );
-    itemsApi.reads.removeAt(0).complete(_playlist('old'));
+    itemsApi.reads.removeAt(0).complete(_playlist(tag));
     await tester.pump();
     await tester.pump();
   }
@@ -187,7 +213,8 @@ void main() {
   Finder artwork() => find.byWidgetPredicate(
     (widget) =>
         widget is OfflineAwareImage &&
-        widget.imageUrl.startsWith('http://test-server/pl-1/'),
+        (widget.imageUrl.startsWith('http://test-server/pl-1/') ||
+            _files.values.contains(widget.imageUrl)),
   );
 
   /// The frame the header draws the playlist's artwork in.
@@ -274,5 +301,160 @@ void main() {
     expect(itemsApi.reads, isEmpty);
 
     await unmount(tester);
+  });
+
+  group('on the desktop playlist page', () {
+    late Directory dir;
+
+    setUpAll(() async {
+      dir = await Directory.systemTemp.createTemp('playlist_artwork_');
+      _files['portrait-art'] = await _writeImage(dir, 'portrait', 200, 300);
+      _files['square-art'] = await _writeImage(dir, 'square', 300, 300);
+    });
+
+    tearDownAll(() async {
+      _files.clear();
+      await dir.delete(recursive: true);
+    });
+
+    /// The rounded frame the page draws the playlist's artwork in.
+    Rect frameRect(WidgetTester tester) => tester.getRect(
+      find.ancestor(of: artwork(), matching: find.byType(ClipRRect)).first,
+    );
+
+    /// Where the decoded artwork is actually painted, in global coordinates.
+    Future<Rect> paintedRect(WidgetTester tester) async {
+      final raw = find.descendant(
+        of: artwork(),
+        matching: find.byType(RawImage),
+      );
+      for (var i = 0; i < 20; i++) {
+        if (raw.evaluate().isNotEmpty &&
+            tester.renderObject<RenderImage>(raw).image != null) {
+          break;
+        }
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 20)),
+        );
+        await tester.pump();
+      }
+      final render = tester.renderObject<RenderImage>(raw);
+      final image = render.image!;
+      final box = tester.getRect(raw);
+      final fitted = applyBoxFit(
+        render.fit ?? BoxFit.scaleDown,
+        Size(image.width.toDouble(), image.height.toDouble()),
+        box.size,
+      );
+      return render.alignment
+          .resolve(render.textDirection)
+          .inscribe(fitted.destination, box);
+    }
+
+    void expectRect(Rect actual, Rect expected) {
+      expect(actual.left, closeTo(expected.left, 0.5));
+      expect(actual.top, closeTo(expected.top, 0.5));
+      expect(actual.width, closeTo(expected.width, 0.5));
+      expect(actual.height, closeTo(expected.height, 0.5));
+    }
+
+    // Classic draws its own header; every other style hands a playlist to
+    // Modern's page, which is what the owner's desktop showed.
+    for (final style in [
+      DetailScreenStyle.classic,
+      DetailScreenStyle.modern,
+      DetailScreenStyle.spotlight,
+      DetailScreenStyle.nouveau,
+      DetailScreenStyle.stage,
+      DetailScreenStyle.premiere,
+      DetailScreenStyle.frost,
+    ]) {
+      testWidgets('${style.name}: a portrait poster fills a real 2:3 frame '
+          'and sits whole in a real square one, switching at once', (
+        tester,
+      ) async {
+        await pumpPlaylist(
+          tester,
+          layout: InterfaceLayout.desktop,
+          style: style,
+          tag: 'portrait-art',
+        );
+        expect(tester.takeException(), isNull);
+        expect(artwork(), findsOneWidget);
+
+        // The library default, square.
+        final square = frameRect(tester);
+        expect(square.width / square.height, closeTo(1, 0.001));
+        var painted = await paintedRect(tester);
+        // Whole and unstretched: full height, two thirds of the width,
+        // centred, nothing outside the frame.
+        expect(painted.height, closeTo(square.height, 0.5));
+        expect(painted.width / painted.height, closeTo(2 / 3, 0.01));
+        expect(painted.center.dx, closeTo(square.center.dx, 0.5));
+
+        // Its own choice, portrait: the frame takes the poster's shape and
+        // the poster fills it exactly.
+        await setPlaylistArtworkChoice(
+          prefs,
+          target,
+          PlaylistArtworkChoice.portrait,
+        );
+        await tester.pump();
+        final portrait = frameRect(tester);
+        expect(portrait.width / portrait.height, closeTo(2 / 3, 0.001));
+        expect(portrait.height, closeTo(square.height, 0.5));
+        expect(portrait.left, closeTo(square.left, 0.5));
+        expectRect(await paintedRect(tester), portrait);
+
+        // Back to the library default, now portrait for everyone.
+        await setPlaylistArtworkChoice(
+          prefs,
+          target,
+          PlaylistArtworkChoice.inherit,
+        );
+        await tester.pump();
+        expect(frameRect(tester).width, closeTo(square.width, 0.5));
+        await prefs.set(
+          UserPreferences.playlistArtworkFormat,
+          PlaylistArtworkFormat.portrait,
+        );
+        await tester.pump();
+        expectRect(frameRect(tester), portrait);
+
+        // The title sits beside the artwork, clear of it.
+        final title = tester.getRect(find.text('One Chicago').first);
+        expect(title.left, greaterThan(portrait.right));
+
+        await unmount(tester);
+      });
+
+      testWidgets('${style.name}: a square poster fills a real square frame '
+          'and sits whole in a portrait one', (tester) async {
+        await pumpPlaylist(
+          tester,
+          layout: InterfaceLayout.desktop,
+          style: style,
+          tag: 'square-art',
+        );
+        final square = frameRect(tester);
+        expect(square.width / square.height, closeTo(1, 0.001));
+        expectRect(await paintedRect(tester), square);
+
+        await setPlaylistArtworkChoice(
+          prefs,
+          target,
+          PlaylistArtworkChoice.portrait,
+        );
+        await tester.pump();
+        final portrait = frameRect(tester);
+        expect(portrait.width / portrait.height, closeTo(2 / 3, 0.001));
+        final painted = await paintedRect(tester);
+        expect(painted.width, closeTo(portrait.width, 0.5));
+        expect(painted.height, closeTo(portrait.width, 0.5));
+        expect(painted.center.dy, closeTo(portrait.center.dy, 0.5));
+
+        await unmount(tester);
+      });
+    }
   });
 }

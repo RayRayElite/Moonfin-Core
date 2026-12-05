@@ -28,6 +28,7 @@ import '../../../../preference/user_preferences.dart';
 import '../../../../preference/preference_constants.dart';
 import '../upcoming_episode_badge.dart';
 import '../../../../util/date_format_util.dart';
+import '../../../../util/playlist_artwork.dart';
 import '../../../../util/playlist_duration.dart';
 import '../../../../util/seerr_credits.dart';
 import '../../../../util/detail_playback_info.dart';
@@ -4304,14 +4305,18 @@ class _ModernDetailContentState extends State<ModernDetailContent> {
       final l10n = AppLocalizations.of(context);
       final coverUrl = _imageUrl(item);
       final isBookLayout = isAudiobookOrBook || item.type == 'Book';
-      final coverImage = Container(
-        width: 180,
+      final isPlaylist = item.type == 'Playlist';
+      // A playlist keeps the cover's height and gives the artwork inside the
+      // border the shape chosen for it, showing the whole artwork.
+      const coverBorder = 2.0;
+      Widget cover(double aspect) => Container(
+        width: (180 - 2 * coverBorder) * aspect + 2 * coverBorder,
         height: isBookLayout ? 240 : 180,
         decoration: BoxDecoration(
           borderRadius: AppRadius.circular(12),
           border: Border.all(
             color: AppColorScheme.onSurface.withValues(alpha: 0.18),
-            width: 2.0,
+            width: coverBorder,
           ),
           boxShadow: [
             BoxShadow(
@@ -4324,9 +4329,15 @@ class _ModernDetailContentState extends State<ModernDetailContent> {
         child: ClipRRect(
           borderRadius: AppRadius.circular(10),
           child: coverUrl != null
-              ? OfflineAwareImage(
-                  imageUrl: coverUrl,
-                  fit: BoxFit.cover,
+              ? ColoredBox(
+                  color: isPlaylist
+                      ? Theme.of(context).colorScheme.surfaceContainerHighest
+                          .withValues(alpha: 0.2)
+                      : Colors.transparent,
+                  child: OfflineAwareImage(
+                    imageUrl: coverUrl,
+                    fit: isPlaylist ? BoxFit.contain : BoxFit.cover,
+                  ),
                 )
               : Container(
                   color: Colors.white.withValues(alpha: 0.05),
@@ -4340,6 +4351,16 @@ class _ModernDetailContentState extends State<ModernDetailContent> {
                 ),
         ),
       );
+      final coverImage = isPlaylist
+          ? ListenableBuilder(
+              listenable: Listenable.merge([
+                widget.prefs,
+                playlistArtworkRevision,
+              ]),
+              builder: (context, _) =>
+                  cover(playlistArtworkAspectOf(widget.prefs, item) ?? 1),
+            )
+          : cover(1);
 
       final authorOrArtistName = series == null
           ? isBookLayout
