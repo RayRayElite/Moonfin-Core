@@ -63,9 +63,11 @@ class _TestBackend extends Fake implements PlayerBackend {
   @override
   Duration get position => currentPosition;
 
+  Duration mediaDuration = const Duration(minutes: 30);
+
   @override
   Duration get duration =>
-      playing ? const Duration(minutes: 30) : Duration.zero;
+      playing ? mediaDuration : Duration.zero;
 
   @override
   Duration get buffer => Duration.zero;
@@ -492,6 +494,61 @@ void main() {
         ]);
       });
     }
+
+    for (final early in [Duration.zero, const Duration(seconds: 10)]) {
+      test('premature final EOF preserves the checkpoint with auto-advance off ($early)', () async {
+        final s = setUpManager();
+        var now = DateTime.utc(2026, 12, 4);
+        s.manager.clock = () => now;
+        await s.manager.playItems([{'Id': 'a', 'Type': 'Episode'}], source: origin);
+        s.manager.autoAdvanceEnabled = false;
+        s.events.clear();
+        now = now.add(early);
+        final position = early == Duration.zero
+            ? const Duration(minutes: 30) : const Duration(minutes: 2);
+        s.backend.currentPosition = position;
+        s.manager.state.setPosition(position);
+        s.backend.emitCompleted();
+        await Future<void>.delayed(Duration.zero);
+        expect(s.events.map((e) => e.$1), [PlaylistPlaybackEvent.checkpoint]);
+      });
+    }
+
+    test('a short finale can complete during the startup window', () async {
+      final s = setUpManager();
+      var now = DateTime.utc(2026, 12, 4);
+      s.manager.clock = () => now;
+      s.backend.mediaDuration = const Duration(seconds: 2);
+      await s.manager.playItems([{'Id': 'a', 'Type': 'Movie'}], source: origin);
+      s.manager.autoAdvanceEnabled = false;
+      s.events.clear();
+      now = now.add(const Duration(seconds: 2));
+      s.backend.currentPosition = const Duration(seconds: 2);
+      s.manager.state.setPosition(const Duration(seconds: 2));
+      s.backend.emitCompleted();
+      await Future<void>.delayed(Duration.zero);
+      expect(s.events.map((e) => e.$1), [PlaylistPlaybackEvent.completed]);
+    });
+
+    test('a playlist finale never fetches or plays the next season', () async {
+      final s = setUpManager();
+      var now = DateTime.utc(2026, 12, 4);
+      s.manager.clock = () => now;
+      var seasonRequests = 0;
+      s.manager.setNextSeasonItemsProvider((_, _, _) async {
+        seasonRequests++;
+        return [{'Id': 'next', 'Type': 'Episode'}];
+      });
+      await s.manager.playItems([{'Id': 'finale', 'Type': 'Episode'}], source: origin);
+      now = now.add(const Duration(seconds: 10));
+      s.backend.currentPosition = const Duration(minutes: 30);
+      s.manager.state.setPosition(const Duration(minutes: 30));
+      s.backend.emitCompleted();
+      await Future<void>.delayed(Duration.zero);
+      expect(seasonRequests, 0);
+      expect(s.backend.playedUrls, hasLength(1));
+      expect(s.events.where((e) => e.$1 == PlaylistPlaybackEvent.completed), hasLength(1));
+    });
 
     test('a stop that keeps the queue still saves the ready occurrence', () async {
       final s = setUpManager();

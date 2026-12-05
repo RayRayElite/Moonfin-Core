@@ -5,8 +5,10 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:get_it/get_it.dart';
+import 'package:moonfin/data/database/offline_database.dart';
 import 'package:moonfin/data/models/aggregated_item.dart';
 import 'package:moonfin/data/offline/offline_catalog.dart';
+import 'package:moonfin/data/services/connectivity_service.dart';
 import 'package:moonfin/data/services/media_server_client_factory.dart';
 import 'package:moonfin/l10n/app_localizations.dart';
 import 'package:moonfin/playback/offline_stream_resolver.dart';
@@ -19,6 +21,8 @@ import 'package:moonfin/ui/navigation/playback_launcher.dart';
 import 'package:moonfin/ui/navigation/playlist_resume_loading.dart';
 import 'package:moonfin/ui/navigation/saved_playlist_playback.dart';
 import 'package:moonfin/ui/screens/detail/detail_buttons.dart';
+import 'package:moonfin/ui/screens/detail/playlist_sort_filter_bar.dart';
+import 'package:moonfin/preference/preference_constants.dart';
 import 'package:moonfin/ui/widgets/overlay_sheet.dart';
 import 'package:moonfin/util/focus/open_popup.dart';
 import 'package:moonfin/ui/widgets/playback/player_loading_overlay.dart';
@@ -27,7 +31,39 @@ import 'package:server_core/server_core.dart';
 
 class _Client extends Fake implements MediaServerClient {
   @override
-  String? get userId => 'u';
+  String? userId = 'u';
+
+  @override
+  final _PlaylistApi itemsApi = _PlaylistApi();
+}
+
+class _PlaylistApi extends Fake implements ItemsApi {
+  final offsets = <int>[];
+  bool includeTotal = true;
+  void Function()? afterPage;
+
+  @override
+  Future<Map<String, dynamic>> getPlaylistItems(
+    String playlistId, {int? startIndex, int? limit, String? fields}
+  ) async {
+    final offset = startIndex!;
+    offsets.add(offset);
+    final page = switch (offset) {
+      0 => [('z', 'Zulu', false, '0')],
+      1 => [('a', 'Alpha', true, '1')],
+      2 => [('a', 'Alpha', true, '2'), ('b', 'Beta', true, '3')],
+      4 => <(String, String, bool, String)>[],
+      _ => throw StateError('unexpected page'),
+    };
+    afterPage?.call();
+    return {if (includeTotal) 'TotalRecordCount': 4, 'Items': [
+      for (final (id, name, favorite, occurrence) in page)
+        <String, dynamic>{
+          'Id': id, 'Name': name, 'Type': 'Movie', 'PlaylistItemId': occurrence,
+          'UserData': <String, dynamic>{'IsFavorite': favorite},
+        },
+    ]};
+  }
 }
 
 class _Factory extends Fake implements MediaServerClientFactory {
@@ -45,9 +81,28 @@ class _Manager extends Fake implements PlaybackManager {
   final QueueService queueService = QueueService();
 }
 
-class _Catalog extends Fake implements OfflineCatalog {}
+class _Catalog extends Fake implements OfflineCatalog {
+  _Catalog([this.entries = const []]);
+  @override
+  final List<OfflineEntry> entries;
+}
 
 class _Offline extends Fake implements OfflineStreamResolver {}
+
+class _NoConnectivity extends Fake implements ConnectivityService {
+  @override
+  bool get canReachServer => false;
+}
+
+class _DamagedDownload extends _Offline {
+  @override
+  Future<OfflineStreamResult?> resolve(
+    String itemId, {bool Function(String serverId)? matchesServer}
+  ) async {
+    if (itemId == 'a') throw const FormatException('invalid download JSON');
+    return const OfflineStreamResult(url: 'local.mp4', mediaStreams: [], mediaSourceId: 'b');
+  }
+}
 
 /// Resolves saved items from [available] instead of the server.
 class _Sessions extends PlaylistSessionPlayback {
@@ -126,6 +181,57 @@ void main() {
     debugSavedPlaylistStart = null;
     await GetIt.instance.reset();
     await store.close();
+  });
+
+  test('fresh view spans short server pages and preserves duplicate occurrences', () async {
+    final client = GetIt.instance<MediaServerClient>() as _Client;
+    final items = await sessions.freshItems(_p1, wanted: () => true);
+    expect(client.itemsApi.offsets, [0, 1, 2]);
+    expect(items.map((item) => item.id), ['z', 'a', 'a', 'b']);
+    final view = playlistTrackView(
+      sortBy: LibrarySortBy.name,
+      sortDirection: SortDirection.descending,
+      playedFilter: PlayedStatusFilter.all,
+      favoriteOnly: true,
+    );
+    final matching = view(items);
+    expect(matching.map((item) => item.rawData['PlaylistItemId']), ['3', '1', '2']);
+    final shuffle = PlaylistPlaybackOrder.freshShuffle(matching.length);
+    expect(shuffle.original.map((occurrence) => matching[occurrence].id), ['b', 'a', 'a']);
+    expect(view([items.first]), isEmpty);
+  });
+
+  test('a fresh page read cannot complete with a different account', () async {
+    final client = GetIt.instance<MediaServerClient>() as _Client;
+    client.itemsApi.afterPage = () => client.userId = 'other';
+    await expectLater(sessions.freshItems(_p1, wanted: () => true), throwsStateError);
+    expect(client.itemsApi.offsets, [0]);
+  });
+
+  test('a short page without a total does not end the playlist', () async {
+    final client = GetIt.instance<MediaServerClient>() as _Client;
+    client.itemsApi.includeTotal = false;
+    final items = await sessions.freshItems(_p1, wanted: () => true);
+    expect(client.itemsApi.offsets, [0, 1, 2, 4]);
+    expect(items.map((item) => item.id), ['z', 'a', 'a', 'b']);
+  });
+
+  test('one damaged offline entry leaves the remaining media and stored order intact', () async {
+    GetIt.instance.registerSingleton<ConnectivityService>(_NoConnectivity());
+    OfflineEntry entry(String id) => OfflineEntry(DownloadedItem(
+      itemId: id, serverId: 's', type: 'Movie', name: id, metadataJson: '{}',
+      downloadStatus: 2, downloadProgress: 1, fileSizeBytes: 1, playbackPositionTicks: 0,
+      progressSynced: true, qualityPreset: 'original', downloadSource: 'server',
+    ), {'Id': id, 'Type': 'Movie'});
+    final playback = PlaylistSessionPlayback(
+      sessions.manager, sessions.factory, sessions.checkpoints,
+      _Catalog([entry('a'), entry('b')]), _DamagedDownload(),
+    );
+    final saved = (await store.load('s', 'u', 'p1'))!;
+    final result = await playback.resolve(saved, () => true);
+    expect(result.offline, isTrue);
+    expect(result.media.keys, ['b']);
+    expect((await store.load('s', 'u', 'p1'))!.itemIds, ['a', 'b', 'a']);
   });
 
   Future<void> settle(WidgetTester tester) async {
@@ -330,12 +436,14 @@ void main() {
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 300));
       expect(find.byType(PlaylistResumeLoadingView), findsNothing);
-      await finish(tester, gate);
       expect(launched, isEmpty);
       expect(find.text('Unavailable'), findsNothing);
-      // Nothing is left claimed: the next press resumes.
+      // A new attempt can finish before the cancelled request comes back.
+      sessions.gate = Future<void>.value();
       await tester.tap(find.text('open'));
       await settle(tester);
+      expect(launched, hasLength(1));
+      await finish(tester, gate);
       expect(launched, hasLength(1));
     });
 
@@ -453,6 +561,39 @@ void main() {
       expect(find.text('elsewhere'), findsOneWidget);
     });
   });
+
+  for (final slow in [false, true]) {
+    testWidgets('a root dialog blocks nested Resume (loading shown: $slow)', (tester) async {
+      final gate = Completer<void>();
+      sessions.gate = gate.future;
+      late BuildContext page;
+      await tester.pumpWidget(MaterialApp(
+        localizationsDelegates: AppLocalizations.localizationsDelegates,
+        supportedLocales: AppLocalizations.supportedLocales,
+        home: Navigator(onGenerateRoute: (_) => MaterialPageRoute<void>(
+          builder: (context) {
+            page = context;
+            return const Scaffold(body: Text('nested page'));
+          },
+        )),
+      ));
+      unawaited(resumeSavedPlaylist(page, _p1));
+      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 50)));
+      if (slow) {
+        await tester.pump(const Duration(milliseconds: 450));
+        await tester.pump(const Duration(milliseconds: 300));
+        expect(find.byType(PlaylistResumeLoadingView), findsOneWidget);
+      }
+      unawaited(showDialog<void>(context: page, builder: (_) => const AlertDialog(
+        content: Text('root dialog'),
+      )));
+      gate.complete();
+      await settle(tester);
+      expect(find.text('root dialog'), findsOneWidget);
+      expect(find.byType(PlaylistResumeLoadingView), findsNothing);
+      expect(launched, isEmpty);
+    });
+  }
 
   testWidgets('a player that never finishes opening does not block Resume', (
     tester,

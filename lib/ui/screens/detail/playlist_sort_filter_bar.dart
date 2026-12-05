@@ -75,6 +75,26 @@ String playlistPlayedStatusLabel(
   };
 }
 
+/// The view's sort and filters, captured before a fresh playback request.
+typedef PlaylistTrackView = List<AggregatedItem> Function(List<AggregatedItem>);
+
+PlaylistTrackView playlistTrackView({
+  required LibrarySortBy sortBy,
+  required SortDirection sortDirection,
+  required PlayedStatusFilter playedFilter,
+  required bool favoriteOnly,
+  String? mediaTypeFilter,
+  int? randomSeed,
+}) => (tracks) => sortAndFilterPlaylistTracks(
+  tracks: tracks,
+  sortBy: sortBy,
+  sortDirection: sortDirection,
+  playedFilter: playedFilter,
+  favoriteOnly: favoriteOnly,
+  mediaTypeFilter: mediaTypeFilter,
+  randomSeed: randomSeed,
+);
+
 /// Filters and sorts a playlist's tracks client-side without altering the
 /// underlying server playlist ordering.
 List<AggregatedItem> sortAndFilterPlaylistTracks({
@@ -132,7 +152,9 @@ List<AggregatedItem> sortAndFilterPlaylistTracks({
     return shuffled;
   }
 
-  filtered.sort((a, b) {
+  final occurrences = filtered.indexed.toList()..sort((left, right) {
+    final (leftIndex, a) = left;
+    final (rightIndex, b) = right;
     int cmp = 0;
     switch (sortBy) {
       case LibrarySortBy.name:
@@ -189,11 +211,13 @@ List<AggregatedItem> sortAndFilterPlaylistTracks({
     if (cmp == 0) {
       cmp = a.name.toLowerCase().compareTo(b.name.toLowerCase());
     }
+    // Equal sort keys keep their server occurrence order on any page size.
+    if (cmp == 0) return leftIndex.compareTo(rightIndex);
 
     return sortDirection == SortDirection.ascending ? cmp : -cmp;
   });
 
-  return filtered;
+  return [for (final (_, item) in occurrences) item];
 }
 
 /// A compact toolbar featuring small Sort and Filter pill buttons positioned

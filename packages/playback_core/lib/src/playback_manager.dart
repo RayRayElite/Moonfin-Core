@@ -1820,9 +1820,8 @@ class PlaybackManager implements AudioOwnable {
     _heldAutoNextCompletion = null;
     if (!autoAdvanceEnabled && !_isPreroll(queueService.currentItem)) {
       _logCompletion('stop');
-      // The last occurrence ending with Repeat Off completes the playlist;
-      // otherwise the stop below saves where playback ended.
-      if (_hasReadyPlaylist &&
+      // Stop as before, but retire the checkpoint only for a verified end.
+      if (_hasReadyPlaylist && _isNearNaturalEnd(completedAt) &&
           !queueService.hasNext &&
           queueService.repeatMode == RepeatMode.none) {
         unawaited(_emitPlaylistPlayback(PlaylistPlaybackEvent.completed));
@@ -1836,18 +1835,13 @@ class PlaybackManager implements AudioOwnable {
       });
       return;
     }
-    if (_playbackStartTime != null &&
-        (completedAt ?? clock()).difference(_playbackStartTime!).inSeconds < 5) {
+    if (_isStartupCompletion(completedAt)) {
       _logCompletion('too-soon');
       return;
     }
-    final pos = _lastKnownPosition > state.position
-        ? _lastKnownPosition
-        : state.position;
+    final pos = _completionPosition;
     final backendDuration = _backendMediaDuration;
-    final effectiveDuration = _itemKnownDuration > Duration.zero
-        ? _itemKnownDuration
-        : (backendDuration > Duration.zero ? backendDuration : state.duration);
+    final effectiveDuration = _completionDuration(backendDuration);
 
     if (effectiveDuration <= Duration.zero) {
       _logCompletion('no-duration', effectiveDuration: effectiveDuration);
@@ -1855,7 +1849,7 @@ class PlaybackManager implements AudioOwnable {
     }
 
     final remaining = effectiveDuration - pos;
-    if (remaining > const Duration(seconds: 5)) {
+    if (remaining > _completionEndTolerance) {
       // A growing recording only ends early when it stopped recording, and
       // reopening it would play the same end again.
       if ((_currentResolution ?? _lastPlaybackResolution)?.declaredDuration !=
@@ -1887,6 +1881,32 @@ class PlaybackManager implements AudioOwnable {
     _logCompletion('auto-next', effectiveDuration: effectiveDuration);
     _isAutoNexting = true;
     _autoNext().whenComplete(() => _isAutoNexting = false);
+  }
+
+  static const _completionEndTolerance = Duration(seconds: 5);
+
+  bool _isStartupCompletion(DateTime? completedAt) =>
+      _playbackStartTime != null &&
+      (completedAt ?? clock()).difference(_playbackStartTime!).inSeconds < 5;
+
+  Duration get _completionPosition => _lastKnownPosition > state.position
+      ? _lastKnownPosition : state.position;
+
+  Duration _completionDuration(Duration backendDuration) =>
+      _itemKnownDuration > Duration.zero ? _itemKnownDuration
+          : (backendDuration > Duration.zero ? backendDuration : state.duration);
+
+  bool _isNearNaturalEnd(DateTime? completedAt) {
+    final duration = _completionDuration(_backendMediaDuration);
+    if (duration <= Duration.zero) return false;
+    final remaining = duration - _completionPosition;
+    if (!_isStartupCompletion(completedAt)) {
+      return remaining <= _completionEndTolerance;
+    }
+    // Ignore immediate backend EOF, even if it reports a position at the end.
+    // Once playback has had time to progress, a short finale can really end.
+    return (completedAt ?? clock()).isAfter(_playbackStartTime!) &&
+        remaining <= Duration.zero;
   }
 
   /// Which branch of [_onTrackCompleted] ran, and the state it decided on.
@@ -3130,18 +3150,23 @@ class PlaybackManager implements AudioOwnable {
       return;
     }
 
+    final seasonSession = _playbackSessionToken;
+    final seasonRevision = queueService.revision;
     final advancedToNextSeason = await _tryAutoAdvanceToNextSeason();
-    if (!advancedToNextSeason) {
+    if (!advancedToNextSeason && seasonSession == _playbackSessionToken &&
+        seasonRevision == queueService.revision) {
       _notifySessionEnded();
     }
   }
 
   Future<bool> _tryAutoAdvanceToNextSeason() async {
     final provider = _nextSeasonItemsProvider;
-    if (provider == null) return false;
+    if (provider == null || queueService.source?.kind == QueueSourceKind.playlist) return false;
     if (_isOfflinePlayback) return false;
     if (queueService.repeatMode != RepeatMode.none) return false;
 
+    final revision = queueService.revision;
+    final completedOccurrence = queueService.currentOccurrenceIdentity;
     final completedItem = queueService.currentItem;
     final completedIndex = queueService.currentIndex;
     final queueSnapshot = queueService.items;
@@ -3161,7 +3186,11 @@ class PlaybackManager implements AudioOwnable {
       return false;
     }
 
-    if (nextSeasonItems.isEmpty) return false;
+    if (nextSeasonItems.isEmpty || queueService.source?.kind == QueueSourceKind.playlist ||
+        queueService.revision != revision ||
+        !identical(queueService.currentOccurrenceIdentity, completedOccurrence)) {
+      return false;
+    }
 
     queueService.addItems(nextSeasonItems);
     if (!queueService.next()) return false;
@@ -3173,7 +3202,7 @@ class PlaybackManager implements AudioOwnable {
     final snapshotRevision = queueService.revision;
     final snapshotOccurrence = queueService.currentOccurrenceIdentity;
     final provider = _nextSeasonItemsProvider;
-    if (provider == null) return;
+    if (provider == null || queueService.source?.kind == QueueSourceKind.playlist) return;
     if (_isOfflinePlayback) return;
     if (queueService.repeatMode != RepeatMode.none) return;
 

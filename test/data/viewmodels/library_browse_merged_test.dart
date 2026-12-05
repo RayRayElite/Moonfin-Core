@@ -27,6 +27,8 @@ class _SortedItemsApi implements ItemsApi {
     this.ratings = const {},
     this.lightGate,
     this.pageCap,
+    this.itemId,
+    this.artworkTag,
   });
 
   /// Each title, with the TMDB id it carries when it has one.
@@ -56,6 +58,15 @@ class _SortedItemsApi implements ItemsApi {
 
   /// The most items one request answers with, whatever it asks for.
   final int? pageCap;
+  final String? itemId;
+  final String? artworkTag;
+
+  @override
+  Future<Map<String, dynamic>> getItem(String id, {String? mediaSourceId, String? fields}) async => {
+    'Id': id,
+    'Name': 'Name from artwork request',
+    'ImageTags': {'Primary': artworkTag},
+  };
 
   @override
   Future<Map<String, dynamic>> getItems({
@@ -125,7 +136,7 @@ class _SortedItemsApi implements ItemsApi {
         for (final (title, tmdb)
             in sorted.skip(start).take(min(limit ?? 100, pageCap ?? 100000)))
           {
-            'Id': '$parentId-$title',
+            'Id': itemId ?? '$parentId-$title',
             'Name': title,
             'SortName': title,
             'Type': 'Movie',
@@ -205,6 +216,20 @@ Future<LibraryBrowseViewModel> _viewModel(
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+
+  test('artwork refresh keeps colliding item IDs isolated per server', () async {
+    final vm = await _viewModel([
+      _source('a', _SortedItemsApi([('Alpha', '10')], itemId: '42', artworkTag: 'tag-a')),
+      _source('b', _SortedItemsApi([('Beta', '20')], itemId: '42', artworkTag: 'tag-b')),
+    ]);
+    addTearDown(vm.dispose);
+    await vm.load();
+    expect(vm.items, hasLength(2));
+    await vm.refreshArtwork({'42'});
+    expect({for (final item in vm.items) item.serverId: (item.name, item.primaryImageTag)}, {
+      'a': ('Alpha', 'tag-a'), 'b': ('Beta', 'tag-b'),
+    });
+  });
 
   test(
     'every server pages in by name, with shared titles shown once',

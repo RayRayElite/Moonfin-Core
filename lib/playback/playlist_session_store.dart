@@ -319,7 +319,7 @@ class PlaylistSessionStore extends GeneratedDatabase {
         row.readNullable<String>('summary'),
       );
       final unreadable =
-          '$server $user $playlist '
+          '$server\u0000$user\u0000$playlist\u0000'
           '${row.read<int>('generation')}';
       if (summary == null && !_unreadable.contains(unreadable)) {
         try {

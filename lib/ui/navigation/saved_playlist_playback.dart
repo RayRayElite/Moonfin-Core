@@ -408,9 +408,17 @@ Future<void> _restoreOnce(
   // Until the player opens, leaving the page (into another player, say),
   // Cancel or Back on the loading screen abandons the resume.
   final route = ModalRoute.of(context);
-  var cancelled = false;
+  final abandoned = Completer<Never?>();
   PlaylistResumeLoading? loading;
   final root = Navigator.maybeOf(context, rootNavigator: true);
+  final hostRoutes = <ModalRoute<dynamic>>[];
+  var navigator = route?.navigator;
+  while (navigator != null && navigator != root) {
+    final host = ModalRoute.of(navigator.context);
+    if (host == null || host.navigator == navigator) break;
+    hostRoutes.add(host);
+    navigator = host.navigator;
+  }
   // While the loading screen is up nothing may open over it; otherwise the
   // page the resume started from must stay on top. A page in a nested
   // navigator is checked either way, since what opens there draws under the
@@ -420,9 +428,11 @@ Future<void> _restoreOnce(
     if (page != null && page.navigator != root && !page.isCurrent) {
       return false;
     }
-    return loading?.isCurrent ?? page?.isCurrent ?? true;
+    return loading?.isCurrent ??
+        ((page?.isCurrent ?? true) && hostRoutes.every((host) => host.isCurrent));
   }
-  bool preparing() => !cancelled && wanted() && onTop();
+  bool preparing() => !abandoned.isCompleted && wanted() && onTop();
+  var resolving = true;
   final ({
     Map<String, AggregatedItem> media,
     bool sourceUnavailable,
@@ -435,17 +445,26 @@ Future<void> _restoreOnce(
     loading = PlaylistResumeLoading.show(
       context,
       label: saved.playlistName ?? l10n.resume,
-      onCancel: () => cancelled = true,
+      onCancel: () {
+        abandoned.complete(null);
+        onLaunching();
+      },
     );
   });
   try {
-    resolved = await sessions
-        .resolve(saved, preparing)
-        .timeout(_resolveTimeout);
+    final result = await Future.any([
+      sessions.resolve(saved, () => resolving && preparing()),
+      abandoned.future,
+    ]).timeout(_resolveTimeout);
+    // Closing our own route may expose a nested page that is technically
+    // current even while a different root route owns the screen.
+    if (result == null || !preparing()) return;
+    resolved = result;
   } catch (_) {
     if (context.mounted && preparing()) _tell(context, l10n.unavailable);
     return;
   } finally {
+    resolving = false;
     slow.cancel();
     loading?.close();
     loading = null;
@@ -509,6 +528,7 @@ Future<void> _restoreOnce(
   );
   try {
     final start = debugSavedPlaylistStart;
+    if (!preparing()) return;
     if (start != null) onLaunching();
     final opened = start != null
         ? await start(context, plan, source)
@@ -517,7 +537,7 @@ Future<void> _restoreOnce(
             sessions,
             plan,
             source,
-            wanted,
+            preparing,
             scope.scoped,
             onLaunching,
           );
@@ -607,7 +627,7 @@ Future<bool> _startPlaylist(
   PlaybackLaunchSession? launch,
 ) async {
   final manager = sessions.manager;
-  if (!wanted()) return false;
+  if (launch == null ? !wanted() : !scoped() || !launch.isActive) return false;
   await runPlaybackStart(
     launch,
     () => manager.playItems(
@@ -617,11 +637,12 @@ Future<bool> _startPlaylist(
       startPosition: plan.position,
       playlistSessionOwner: sessions.launchOwner(plan),
       isRequestActive: () =>
-          scoped() && (launch?.isActive ?? context.mounted),
+          scoped() && (launch?.isActive ?? wanted()),
     ),
   );
   // Still this launch's queue: a later launch installs its own source.
-  return identical(manager.queueService.origin, source) &&
+  return (launch != null || wanted()) &&
+      identical(manager.queueService.origin, source) &&
       (manager.bringupState.phase == PlaybackBringupPhase.ready ||
           manager.playbackDeferredToExternalPlayer);
 }

@@ -264,16 +264,17 @@ class _ModernDetailContentState extends State<ModernDetailContent> {
 
   List<AggregatedItem> get _displayedPlaylistTracks {
     if (_vm.item?.type != 'Playlist') return _vm.tracks;
-    return sortAndFilterPlaylistTracks(
-      tracks: _vm.tracks,
+    return _playlistView(_vm.tracks);
+  }
+
+  PlaylistTrackView get _playlistView => playlistTrackView(
       sortBy: _playlistSortBy,
       sortDirection: _playlistSortDirection,
       playedFilter: _playlistPlayedFilter,
       favoriteOnly: _playlistFavoriteFilter,
       mediaTypeFilter: _playlistMediaTypeFilter,
       randomSeed: _playlistRandomSeed,
-    );
-  }
+  );
   final FocusNode _moviesFirstFocusNode = FocusNode(debugLabel: 'moviesFirst');
   final FocusNode _seriesFirstFocusNode = FocusNode(debugLabel: 'seriesFirst');
   final FocusNode _otherFirstFocusNode = FocusNode(debugLabel: 'otherFirst');
@@ -4527,6 +4528,7 @@ class _ModernDetailContentState extends State<ModernDetailContent> {
               itemId: item.id,
               playlistTracksOverride:
                   item.type == 'Playlist' ? _displayedPlaylistTracks : null,
+              playlistView: item.type == 'Playlist' ? _playlistView : null,
               selectedMediaSourceId: widget.selectedMediaSourceId,
               onSelectedMediaSourceChanged: widget.onSelectedMediaSourceChanged,
               tvPlayFocusNode: widget.initialFocusNode,
@@ -4778,6 +4780,7 @@ class _ModernDetailContentState extends State<ModernDetailContent> {
             itemId: item.id,
             playlistTracksOverride:
                 item.type == 'Playlist' ? _displayedPlaylistTracks : null,
+            playlistView: item.type == 'Playlist' ? _playlistView : null,
             selectedMediaSourceId: widget.selectedMediaSourceId,
             onSelectedMediaSourceChanged: widget.onSelectedMediaSourceChanged,
             tvPlayFocusNode: widget.initialFocusNode,

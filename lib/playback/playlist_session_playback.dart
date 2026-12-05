@@ -44,21 +44,37 @@ class PlaylistSessionPlayback {
       error.response?.statusCode == 404 || error.response?.statusCode == 410;
 
   /// The playlist's current server order for fresh Play or Shuffle.
-  Future<List<AggregatedItem>> freshItems(PlaylistQueueOrigin origin) async {
+  Future<List<AggregatedItem>> freshItems(
+    PlaylistQueueOrigin origin, {
+    required bool Function() wanted,
+  }) async {
     final client = factory.getClientIfExists(origin.serverId);
-    if (client == null || client.userId != origin.userId) {
-      throw StateError('Playlist scope changed');
+    bool inScope() => wanted() && client != null &&
+        identical(client, factory.getClientIfExists(origin.serverId)) &&
+        client.userId == origin.userId;
+    if (client == null || !inScope()) throw StateError('Playlist scope changed');
+    const pageSize = 200;
+    final items = <AggregatedItem>[];
+    var offset = 0;
+    while (true) {
+      final data = await client.itemsApi.getPlaylistItems(
+        origin.playlistId, startIndex: offset, limit: pageSize,
+      );
+      if (!inScope()) throw StateError('Playlist scope changed');
+      final page = data['Items'] as List;
+      if (page.isEmpty) return items;
+      for (final raw in page.whereType<Map>()) {
+        if (raw['Id'] == null) continue;
+        items.add(AggregatedItem(
+          id: raw['Id'].toString(),
+          serverId: origin.serverId,
+          rawData: raw.cast<String, dynamic>(),
+        ));
+      }
+      offset += page.length;
+      final total = (data['TotalRecordCount'] as num?)?.toInt();
+      if (total != null && offset >= total) return items;
     }
-    final data = await client.itemsApi.getPlaylistItems(origin.playlistId);
-    return [
-      for (final raw in (data['Items'] as List? ?? const []).whereType<Map>())
-        if (raw['Id'] != null)
-          AggregatedItem(
-            id: raw['Id'].toString(),
-            serverId: origin.serverId,
-            rawData: raw.cast<String, dynamic>(),
-          ),
-    ];
   }
 
   Future<
@@ -79,15 +95,22 @@ class PlaylistSessionPlayback {
       for (final id in ids) {
         if (!wanted()) throw StateError('Playlist scope changed');
         final entry = downloads[id];
-        if (entry == null ||
-            await offlineResolver.resolve(
-                  id,
-                  matchesServer: (server) =>
-                      identical(factory.getClientIfExists(server), client),
-                ) ==
-                null) {
+        if (entry == null) continue;
+        try {
+          final stream = await offlineResolver.resolve(
+            id,
+            matchesServer: (server) =>
+                identical(factory.getClientIfExists(server), client),
+          );
+          if (stream == null) continue;
+        } on FormatException {
+          // A bad download is missing from this attempt, not the saved queue.
+          continue;
+        } on TypeError {
+          // Valid JSON can still have a malformed media-stream shape.
           continue;
         }
+        if (!wanted()) throw StateError('Playlist scope changed');
         media[id] = AggregatedItem(
           id: id,
           serverId: saved.serverId,

@@ -654,13 +654,18 @@ class LibraryBrowseViewModel extends ChangeNotifier {
   Future<void> refreshArtwork(Set<String> itemIds) async {
     final listed = _items;
     final generation = _listGeneration;
-    final fresh = <String, Map<String, dynamic>>{};
+    final fresh = <(String, String), ({
+      MediaServerClient client, String? user, Map<String, dynamic> data,
+    })>{};
     for (final item in listed) {
-      if (_disposed || !itemIds.contains(item.id)) continue;
+      if (_disposed || generation != _listGeneration) return;
+      final key = (item.serverId, item.id);
+      if (!itemIds.contains(item.id) || fresh.containsKey(key)) continue;
       try {
-        final data = await _clientFor(item).itemsApi.getItem(item.id);
-        final patched = withNewArtworkTags(item.rawData, data);
-        if (patched != null) fresh[item.id] = patched;
+        final client = _clientFor(item);
+        final user = client.userId;
+        final data = await client.itemsApi.getItem(item.id);
+        fresh[key] = (client: client, user: user, data: data);
       } catch (_) {
         // That card keeps its current artwork until the grid loads again.
       }
@@ -668,14 +673,22 @@ class LibraryBrowseViewModel extends ChangeNotifier {
     // A new list read the items later than this did. A page added or a
     // watched state synced meanwhile keeps the cards, so they still take it.
     if (_disposed || fresh.isEmpty || generation != _listGeneration) return;
-    _items = [
-      for (final item in _items)
-        if (fresh[item.id] case final rawData?)
-          AggregatedItem(id: item.id, serverId: item.serverId, rawData: rawData)
-        else
-          item,
-    ];
-    notifyListeners();
+    var changed = false;
+    final updated = _items.map((item) {
+      final result = fresh[(item.serverId, item.id)];
+      if (result == null || !identical(result.client, _clientFor(item)) ||
+          result.client.userId != result.user) {
+        return item;
+      }
+      final rawData = withNewArtworkTags(item.rawData, result.data);
+      if (rawData == null) return item;
+      changed = true;
+      return AggregatedItem(id: item.id, serverId: item.serverId, rawData: rawData);
+    }).toList();
+    if (changed) {
+      _items = updated;
+      notifyListeners();
+    }
   }
 
   /// Loads again without the servers' titles read before, as after an item

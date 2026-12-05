@@ -437,6 +437,8 @@ class ItemDetailViewModel extends ChangeNotifier {
   /// How many entries the response that loaded [tracks] said a playlist has,
   /// and whether it came from the downloads catalog rather than the server.
   int? _tracksReported;
+  bool get playlistTracksMayBeIncomplete =>
+      (_tracksReported ?? 0) > _tracks.length;
   bool _tracksOffline = false;
 
   ({
@@ -1776,8 +1778,10 @@ class ItemDetailViewModel extends ChangeNotifier {
     final item = _item;
     if (item == null || _isCardCopy || _state != ItemDetailState.ready) return;
     final loads = _itemLoads;
+    final client = _client;
+    final user = client.userId;
     try {
-      final data = await _client.itemsApi.getItem(item.id);
+      final data = await client.itemsApi.getItem(item.id);
       // The page may have moved on, or patched the item in the meantime. A
       // load started since then read the item later than this did.
       final current = _item;
@@ -1785,6 +1789,8 @@ class ItemDetailViewModel extends ChangeNotifier {
           loads != _itemLoads ||
           current == null ||
           current.id != item.id ||
+          current.serverId != item.serverId ||
+          !identical(client, _client) || client.userId != user ||
           _state != ItemDetailState.ready) {
         return;
       }

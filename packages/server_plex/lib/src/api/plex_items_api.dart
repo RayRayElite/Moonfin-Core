@@ -681,11 +681,11 @@ class PlexItemsApi implements ItemsApi {
       '/playlists/$playlistId/items',
       _paging(startIndex, limit),
     );
-    return plexItemsResult(
-      _items(container['Metadata']),
-      total: container['totalSize'] as int?,
-      startIndex: startIndex ?? 0,
-    );
+    return {
+      'Items': _items(container['Metadata']),
+      if (container['totalSize'] case final int total) 'TotalRecordCount': total,
+      'StartIndex': startIndex ?? 0,
+    };
   }
 
   @override
