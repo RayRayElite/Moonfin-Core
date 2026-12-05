@@ -10,6 +10,7 @@ import '../../l10n/current_app_localizations.dart';
 import '../../preference/detail_section_layout.dart';
 import '../../preference/preference_constants.dart';
 import '../../preference/user_preferences.dart';
+import '../../util/artwork_changes.dart';
 import '../../util/playlist_duration.dart';
 import '../models/aggregated_item.dart';
 import '../offline/connectivity_aware_media_server_client.dart';
@@ -662,6 +663,9 @@ class ItemDetailViewModel extends ChangeNotifier {
   final String? _libraryId;
   bool _isDisposed = false;
 
+  /// Moves on with every full load, so an older artwork read can't undo it.
+  int _itemLoads = 0;
+
   /// What the server probed in place of the item's placeholder source, kept so
   /// a reload of the item doesn't put the placeholder back.
   List<Map<String, dynamic>>? _probedMediaSources;
@@ -1064,6 +1068,7 @@ class ItemDetailViewModel extends ChangeNotifier {
     _similarInitialLoadComplete = false;
     _state = ItemDetailState.loading;
     _castLoadGeneration++;
+    _itemLoads++;
     _parentActors = const [];
     _collectionItems = const [];
     _missingCollectionItems = const [];
@@ -1761,6 +1766,38 @@ class ItemDetailViewModel extends ChangeNotifier {
         rawData: reverted,
       );
       notifyListeners();
+    }
+  }
+
+  /// Reads the item again after its server artwork changed and takes only
+  /// the new image tags, so the page keeps its tracks, focus and scroll.
+  /// Nothing happens while the page is loading, or when the tags are the same.
+  Future<void> refreshArtwork() async {
+    final item = _item;
+    if (item == null || _isCardCopy || _state != ItemDetailState.ready) return;
+    final loads = _itemLoads;
+    try {
+      final data = await _client.itemsApi.getItem(item.id);
+      // The page may have moved on, or patched the item in the meantime. A
+      // load started since then read the item later than this did.
+      final current = _item;
+      if (_isDisposed ||
+          loads != _itemLoads ||
+          current == null ||
+          current.id != item.id ||
+          _state != ItemDetailState.ready) {
+        return;
+      }
+      final patched = withNewArtworkTags(current.rawData, data);
+      if (patched == null) return;
+      _item = AggregatedItem(
+        id: current.id,
+        serverId: current.serverId,
+        rawData: patched,
+      );
+      notifyListeners();
+    } catch (_) {
+      // The page keeps its current artwork; the next visit reads it again.
     }
   }
 

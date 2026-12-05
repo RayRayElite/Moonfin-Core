@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:get_it/get_it.dart';
 
 import '../ui/screens/home/home_view_model.dart';
+import 'artwork_changes.dart';
 
 Timer? _followUpTimer;
 
@@ -15,7 +16,7 @@ void refreshHomeRows({bool followUp = false}) {
   // The server keeps downloading remote artwork after it answers, so the first
   // rows can still carry the old tag. A second pass picks up the new one.
   _followUpTimer?.cancel();
-  _followUpTimer = Timer(const Duration(milliseconds: 2500), _reload);
+  _followUpTimer = Timer(artworkFollowUpDelay, _reload);
 }
 
 void _reload() {

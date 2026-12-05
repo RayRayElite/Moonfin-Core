@@ -17,6 +17,7 @@ import 'package:moonfin/playback/playlist_session_playback.dart';
 import 'package:moonfin/playback/playlist_session_restore.dart';
 import 'package:moonfin/playback/playlist_session_store.dart';
 import 'package:moonfin/ui/navigation/continue_playlists.dart';
+import 'package:moonfin/util/artwork_changes.dart';
 import 'package:moonfin/ui/navigation/saved_playlist_playback.dart';
 import 'package:moonfin/preference/user_preferences.dart';
 import 'package:moonfin/ui/widgets/bounded_network_image.dart';
@@ -264,6 +265,32 @@ void main() {
 
       await model.refresh();
       expect(client.itemsApi.batches, hasLength(1), reason: 'already known');
+    });
+
+    test('reads a playlist again only when its own artwork changed', () async {
+      final model = ContinuePlaylists();
+      addTearDown(model.dispose);
+      await model.refresh();
+      expect(client.itemsApi.batches, hasLength(1));
+
+      artworkChanges.value = (itemIds: {'someone-else'}, followUp: false);
+      await pumpEventQueue();
+      expect(client.itemsApi.batches, hasLength(1), reason: 'not listed here');
+
+      client.itemsApi.known['p1'] = {
+        ...client.itemsApi.known['p1']!,
+        'ImageTags': {'Primary': 'tag2'},
+      };
+      artworkChanges.value = (itemIds: {'p1'}, followUp: true);
+      await pumpEventQueue();
+      expect(client.itemsApi.batches, hasLength(2));
+      expect(
+        model.entries
+            .singleWhere((e) => e.key.playlist == 'p1')
+            .playlist!
+            .primaryImageTag,
+        'tag2',
+      );
     });
 
     test('a playlist the server says is gone is marked unavailable', () async {

@@ -3,6 +3,7 @@ import 'dart:math' as math;
 import 'dart:ui';
 
 import '../../widgets/offline_aware_image.dart';
+import '../../widgets/playlist_grid_cell.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart' show ScrollCacheExtent;
@@ -23,6 +24,7 @@ import '../../../preference/preference_constants.dart';
 import '../../../preference/user_preferences.dart';
 import '../../../ui/mixins/focus_state_mixin.dart';
 import '../../../util/accent_folding.dart';
+import '../../../util/artwork_changes.dart';
 import '../../../util/playlist_artwork.dart';
 import '../../../util/original_title.dart';
 import '../../../util/artwork_request_size.dart';
@@ -226,6 +228,7 @@ class _LibraryBrowseScreenState extends State<LibraryBrowseScreen>
       _backdropUrl = _backgroundService.currentUrl;
     }
     _prefs.addListener(_onChanged);
+    artworkChanges.addListener(_onArtworkChanged);
     InlineBackInterceptor.push(_backToAlphabet);
   }
 
@@ -286,6 +289,7 @@ class _LibraryBrowseScreenState extends State<LibraryBrowseScreen>
     _scrollController.dispose();
     _vm.removeListener(_onChanged);
     _prefs.removeListener(_onChanged);
+    artworkChanges.removeListener(_onArtworkChanged);
     _vm.dispose();
     disposeGridFocusNodes();
     super.dispose();
@@ -312,6 +316,13 @@ class _LibraryBrowseScreenState extends State<LibraryBrowseScreen>
   }
 
   LibraryBrowseState? _lastState;
+
+  /// A card whose server artwork was just changed reads its new image.
+  void _onArtworkChanged() {
+    final changed = artworkChanges.value?.itemIds;
+    if (!mounted || changed == null) return;
+    unawaited(_vm.refreshArtwork(changed));
+  }
 
   void _onChanged() {
     _playlistAspects = null;
@@ -630,15 +641,14 @@ class _LibraryBrowseScreenState extends State<LibraryBrowseScreen>
   double _playlistGridAspect() =>
       _prefs.get(UserPreferences.playlistArtworkFormat).aspectRatio;
 
-  /// A playlist narrower than its cell keeps the cell's height and sits in
-  /// its middle; a wider one fills the cell's width and is shorter.
+  /// Fits a playlist whose own shape differs from the grid's into its cell,
+  /// keeping every title in a row on one line.
   Widget _fitToPlaylistCell(AggregatedItem item, Widget card) {
     if (!_vm.isPlaylistBrowse || item.type != 'Playlist') return card;
-    final factor = _playlistAspect(item) / _playlistGridAspect();
-    if (factor >= 1) return card;
-    return Align(
-      alignment: Alignment.topCenter,
-      child: FractionallySizedBox(widthFactor: factor, child: card),
+    return PlaylistGridCell(
+      aspectRatio: _playlistAspect(item),
+      cellAspectRatio: _playlistGridAspect(),
+      child: card,
     );
   }
 

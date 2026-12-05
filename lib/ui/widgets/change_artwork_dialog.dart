@@ -9,6 +9,7 @@ import 'package:server_core/server_core.dart';
 import '../../data/models/aggregated_item.dart';
 import '../../l10n/app_localizations.dart';
 import '../util/error_message.dart';
+import '../../util/artwork_changes.dart';
 import '../../util/focus/key_event_utils.dart';
 import '../../util/home_refresh_helper.dart';
 import '../../util/image_mime.dart';
@@ -61,6 +62,7 @@ class _ChangeArtworkDialogState extends State<ChangeArtworkDialog> {
   final Map<String, String?> _categoryErrors = {};
   final Set<String> _actionInProgress = {};
   bool _hasChanged = false;
+  final Set<String> _changedItemIds = {};
 
   final Set<String> _deselectedSources = {};
   bool _onlyShowInterfaceLanguage = true;
@@ -193,7 +195,10 @@ class _ChangeArtworkDialogState extends State<ChangeArtworkDialog> {
   @override
   void dispose() {
     if (_hasChanged) {
-      refreshHomeRows();
+      // The server can keep applying a picked image after it answers, so the
+      // rows and every screen showing a changed item read it twice.
+      refreshHomeRows(followUp: true);
+      noteArtworkChanged(_changedItemIds);
     }
     _clearAllFocusNode.dispose();
     _sourcesFocusNode.dispose();
@@ -217,8 +222,11 @@ class _ChangeArtworkDialogState extends State<ChangeArtworkDialog> {
     super.dispose();
   }
 
-  void _markChanged() {
+  /// [itemId] is the item the request went to; the admin may have followed a
+  /// link to another one while it ran.
+  void _markChanged(String itemId) {
     _hasChanged = true;
+    _changedItemIds.add(itemId);
     widget.onChanged?.call();
   }
 
@@ -726,14 +734,15 @@ class _ChangeArtworkDialogState extends State<ChangeArtworkDialog> {
       _actionInProgress.add(category);
     });
 
+    final targetId = _item.id;
     try {
       final client = GetIt.instance<MediaServerClient>();
       await client.adminItemsApi.downloadRemoteImage(
-        _item.id,
+        targetId,
         imageType: ImageType.fromServerString(category),
         imageUrl: url,
       );
-      _markChanged();
+      _markChanged(targetId);
 
       final updatedRaw = await client.itemsApi.getItem(_item.id);
       if (mounted) {
@@ -810,14 +819,15 @@ class _ChangeArtworkDialogState extends State<ChangeArtworkDialog> {
       _actionInProgress.add(category);
     });
 
+    final targetId = _item.id;
     try {
       final client = GetIt.instance<MediaServerClient>();
       await client.adminItemsApi.deleteItemImage(
-        _item.id,
+        targetId,
         imageType: ImageType.fromServerString(category),
         imageIndex: imageIndex,
       );
-      _markChanged();
+      _markChanged(targetId);
 
       final updatedRaw = await client.itemsApi.getItem(_item.id);
       if (mounted) {
@@ -908,7 +918,7 @@ class _ChangeArtworkDialogState extends State<ChangeArtworkDialog> {
               imageType: ImageType.backdrop,
               imageIndex: i,
             );
-            _markChanged();
+            _markChanged(itemId);
           }
         } else {
           await client.adminItemsApi.deleteItemImage(
@@ -916,7 +926,7 @@ class _ChangeArtworkDialogState extends State<ChangeArtworkDialog> {
             imageType: ImageType.fromServerString(category),
             imageIndex: null,
           );
-          _markChanged();
+          _markChanged(itemId);
         }
       }
 
@@ -972,14 +982,15 @@ class _ChangeArtworkDialogState extends State<ChangeArtworkDialog> {
         _actionInProgress.add(category);
       });
 
+      final targetId = _item.id;
       final client = GetIt.instance<MediaServerClient>();
       await client.adminItemsApi.uploadItemImage(
-        _item.id,
+        targetId,
         imageType: ImageType.fromServerString(category),
         bytes: fileBytes,
         contentType: mimeType,
       );
-      _markChanged();
+      _markChanged(targetId);
       // The row keeps saying Missing until the item brings the new tag.
       await _refreshItemMetadata();
 

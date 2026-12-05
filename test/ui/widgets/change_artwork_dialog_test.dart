@@ -10,6 +10,7 @@ import 'package:moonfin/data/models/aggregated_item.dart';
 import 'package:moonfin/l10n/app_localizations.dart';
 import 'package:moonfin/ui/widgets/change_artwork_dialog.dart';
 import 'package:moonfin/ui/widgets/offline_aware_image.dart';
+import 'package:moonfin/util/artwork_changes.dart';
 import 'package:server_core/server_core.dart';
 
 class _MockMediaServerClient extends Mock implements MediaServerClient {}
@@ -127,6 +128,15 @@ class _FakeImageApi extends Fake implements ImageApi {
 
 const _filePicker = MethodChannel('miguelruivo.flutter.plugins.filepicker');
 
+/// A dialog that changed artwork asks for the server's follow-up read after
+/// it closes, so each test lets that finish before it ends.
+void _artworkTest(String description, WidgetTesterCallback body) =>
+    testWidgets(description, (tester) async {
+      await body(tester);
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump(artworkFollowUpDelay);
+    });
+
 void main() {
   late _FakeItemsApi items;
   late _FakeAdminItemsApi admin;
@@ -219,7 +229,7 @@ void main() {
     expect(admin.uploads, [ImageType.backdrop]);
   }
 
-  testWidgets('the Backdrop row stops saying Missing after an upload', (
+  _artworkTest('the Backdrop row stops saying Missing after an upload', (
     tester,
   ) async {
     await open(tester);
@@ -237,7 +247,7 @@ void main() {
     'a tap outside': (tester) => tester.tapAt(const Offset(2, 2)),
   };
   for (final MapEntry(key: route, value: close) in closeRoutes.entries) {
-    testWidgets('a change is reported when $route shuts it', (tester) async {
+    _artworkTest('a change is reported when $route shuts it', (tester) async {
       final result = await open(tester);
       await uploadBackdrop(tester);
 
@@ -249,7 +259,7 @@ void main() {
     });
   }
 
-  testWidgets('a download is reported even when the refetch after it fails', (
+  _artworkTest('a download is reported even when the refetch after it fails', (
     tester,
   ) async {
     admin.remoteBackdrops = [
@@ -284,7 +294,7 @@ void main() {
     'after confirming',
   ];
   for (final landing in fetchLandings) {
-    testWidgets('Clear All removes every image when the fetch lands $landing', (
+    _artworkTest('Clear All removes every image when the fetch lands $landing', (
       tester,
     ) async {
       items.item = {
@@ -322,7 +332,7 @@ void main() {
     });
   }
 
-  testWidgets(
+  _artworkTest(
     'Clear All after following the series link clears only the series',
     (tester) async {
       items.item = {
@@ -360,7 +370,7 @@ void main() {
     },
   );
 
-  testWidgets(
+  _artworkTest(
     'Clear All deletes nothing when the series link is followed while it waits',
     (tester) async {
       items.item = {
@@ -401,7 +411,7 @@ void main() {
     },
   );
 
-  testWidgets(
+  _artworkTest(
     'Clear All after going back to the episode removes every episode image',
     (tester) async {
       items.item = {
@@ -447,7 +457,7 @@ void main() {
     },
   );
 
-  testWidgets(
+  _artworkTest(
     'Clear All finishes the season when the series link is followed between '
     'deletes',
     (tester) async {
@@ -499,7 +509,7 @@ void main() {
     },
   );
 
-  testWidgets(
+  _artworkTest(
     'Clear All refetch stays on the season when the series link was followed',
     (tester) async {
       items.item = {
@@ -547,7 +557,7 @@ void main() {
     },
   );
 
-  testWidgets(
+  _artworkTest(
     'Clear All refreshes every history entry for the item it cleared',
     (tester) async {
       items.item = {
@@ -592,7 +602,7 @@ void main() {
     },
   );
 
-  testWidgets(
+  _artworkTest(
     'Clear All deletes nothing once the dialog closes while it waits',
     (tester) async {
       items.item = {
@@ -627,7 +637,7 @@ void main() {
     },
   );
 
-  testWidgets('Plex is told it cannot remove artwork, and nothing is tried', (
+  _artworkTest('Plex is told it cannot remove artwork, and nothing is tried', (
     tester,
   ) async {
     when(() => client.serverType).thenReturn(ServerType.plex);
@@ -641,7 +651,7 @@ void main() {
     expect(admin.deletes, isEmpty);
   });
 
-  testWidgets('closing without a change reports none', (tester) async {
+  _artworkTest('closing without a change reports none', (tester) async {
     final result = await open(tester);
 
     await tester.sendKeyEvent(LogicalKeyboardKey.escape);

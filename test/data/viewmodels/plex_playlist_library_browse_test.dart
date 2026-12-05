@@ -90,4 +90,71 @@ void main() {
       expect(vm.categoryForPlaylist(vm.items.single), 'Video');
     },
   );
+
+  test('a playlist whose artwork changed takes its new image in place', () async {
+    SharedPreferences.setMockInitialValues({});
+    final store = PreferenceStore();
+    await store.init();
+    final paths = <String>[];
+    var thumb = '/library/metadata/11/thumb/1';
+    Map<String, dynamic> playlist(String title) => {
+      'ratingKey': '11',
+      'title': title,
+      'type': 'playlist',
+      'playlistType': 'video',
+      'thumb': thumb,
+    };
+    final dio = Dio()
+      ..interceptors.add(
+        InterceptorsWrapper(
+          onRequest: (o, h) {
+            paths.add(o.path);
+            h.resolve(
+              Response(
+                requestOptions: o,
+                data: {
+                  'MediaContainer': {
+                    'totalSize': 1,
+                    'Metadata': switch (o.path) {
+                      '/playlists' => [playlist('Listed')],
+                      '/library/metadata/11' => [playlist('Read again')],
+                      _ => const [],
+                    },
+                  },
+                },
+              ),
+            );
+          },
+        ),
+      );
+    final vm = LibraryBrowseViewModel(
+      libraryId: 'plex-playlists',
+      client: _Client(PlexItemsApi(dio)),
+      prefs: UserPreferences(store),
+      mdbListRepository: _Mdb(),
+    );
+    addTearDown(vm.dispose);
+    await vm.load();
+    final before = vm.items.single;
+    expect(before.primaryImageTag, '/library/metadata/11/thumb/1');
+
+    // Nothing listed changed: no request.
+    paths.clear();
+    await vm.refreshArtwork({'99'});
+    expect(paths, isEmpty);
+
+    // The server still has the old image: the card is left as it was.
+    await vm.refreshArtwork({'11'});
+    expect(paths, ['/library/metadata/11']);
+    expect(identical(vm.items.single, before), isTrue);
+
+    thumb = '/library/metadata/11/thumb/2';
+    var notified = 0;
+    vm.addListener(() => notified++);
+    await vm.refreshArtwork({'11'});
+    expect(vm.items.single.primaryImageTag, '/library/metadata/11/thumb/2');
+    // Only the image moves; the card keeps everything else it showed.
+    expect(vm.items.single.name, 'Listed');
+    expect(notified, 1);
+  });
 }

@@ -10,6 +10,7 @@ import 'package:server_silo/server_silo.dart' show SiloMediaServerClient;
 import '../../preference/preference_constants.dart';
 import '../../preference/user_preferences.dart';
 import '../../util/accent_folding.dart';
+import '../../util/artwork_changes.dart';
 import '../../util/network_errors.dart';
 import '../../util/parental_rating_severity.dart';
 import '../../util/trace.dart';
@@ -645,6 +646,36 @@ class LibraryBrowseViewModel extends ChangeNotifier {
 
   void _refreshPosterSizeFromScope() {
     _posterSize = _readScopedPosterSize();
+  }
+
+  /// Reads the listed copies of [itemIds] again after their server artwork
+  /// changed and takes only the new image tags, so the grid keeps its pages,
+  /// sort and scroll.
+  Future<void> refreshArtwork(Set<String> itemIds) async {
+    final listed = _items;
+    final generation = _listGeneration;
+    final fresh = <String, Map<String, dynamic>>{};
+    for (final item in listed) {
+      if (_disposed || !itemIds.contains(item.id)) continue;
+      try {
+        final data = await _clientFor(item).itemsApi.getItem(item.id);
+        final patched = withNewArtworkTags(item.rawData, data);
+        if (patched != null) fresh[item.id] = patched;
+      } catch (_) {
+        // That card keeps its current artwork until the grid loads again.
+      }
+    }
+    // A new list read the items later than this did. A page added or a
+    // watched state synced meanwhile keeps the cards, so they still take it.
+    if (_disposed || fresh.isEmpty || generation != _listGeneration) return;
+    _items = [
+      for (final item in _items)
+        if (fresh[item.id] case final rawData?)
+          AggregatedItem(id: item.id, serverId: item.serverId, rawData: rawData)
+        else
+          item,
+    ];
+    notifyListeners();
   }
 
   /// Loads again without the servers' titles read before, as after an item

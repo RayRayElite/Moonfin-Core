@@ -17,7 +17,7 @@ import '../../playback/playlist_session_model.dart';
 import '../../playback/playlist_session_playback.dart';
 import '../../playback/playlist_session_store.dart';
 import '../../preference/user_preferences.dart';
-import '../../util/home_refresh_helper.dart';
+import '../../util/artwork_changes.dart';
 import '../../util/playlist_artwork.dart';
 import '../../util/playlist_duration.dart';
 import '../screens/home/home_row_card_image.dart';
@@ -128,7 +128,7 @@ class ContinuePlaylists extends ChangeNotifier {
     _server = sessions.factory.serverIdOf(active);
     _user = user;
     sessions.checkpoints.store.changes.addListener(_onChanged);
-    playlistArtworkImageChanges.addListener(_onArtworkImage);
+    artworkChanges.addListener(_onArtworkImage);
     if (di.isRegistered<ConnectivityService>()) {
       _connectivity = di<ConnectivityService>()..addListener(_onConnectivity);
       _wasOffline = shouldUseOfflineCatalog();
@@ -292,11 +292,14 @@ class ContinuePlaylists extends ChangeNotifier {
   /// New server artwork gets a new image tag, which only a fresh read of
   /// the playlists brings.
   void _onArtworkImage() {
-    if (!_disposed) unawaited(refresh(force: true));
+    final changed = artworkChanges.value?.itemIds;
+    if (_disposed || changed == null) return;
+    if (!_entries.any((entry) => changed.contains(entry.key.playlist))) return;
+    unawaited(refresh(force: true));
   }
 
   void _release() {
-    playlistArtworkImageChanges.removeListener(_onArtworkImage);
+    artworkChanges.removeListener(_onArtworkImage);
     _sessions?.checkpoints.store.changes.removeListener(_onChanged);
     _connectivity?.removeListener(_onConnectivity);
     _connectivity = null;
@@ -412,10 +415,6 @@ Future<void> openContinuePlaylist(
   return resumeSavedPlaylist(context, entry.origin);
 }
 
-/// Moves on when a playlist's server artwork was changed from a Continue
-/// Playlists card, so every list of sessions reads its new image.
-final ValueNotifier<int> playlistArtworkImageChanges = ValueNotifier<int>(0);
-
 /// The width over height of [entry]'s artwork: its playlist's shape.
 double continuePlaylistAspect(
   UserPreferences prefs,
@@ -463,16 +462,9 @@ Future<void> showContinuePlaylistEntryActions(
     // The same administrator check, dialog and server upload as the
     // playlist's own menus; nothing is stored here.
     onChangeArtwork: playlist != null && reachable && _isAdministrator()
-        ? () async {
-            final changed = await ChangeArtworkDialog.show(
-              context,
-              item: playlist,
-            );
-            if (changed) {
-              playlistArtworkImageChanges.value++;
-              refreshHomeRows(followUp: true);
-            }
-          }
+        // The dialog announces the change; every list of sessions and the
+        // Home rows read the new image from it.
+        ? () => ChangeArtworkDialog.show(context, item: playlist)
         : null,
   );
 }

@@ -79,6 +79,7 @@ import '../../widgets/quick_return_wrapper.dart';
 import '../../widgets/detail_reviews.dart';
 import '../../widgets/trailer_picker.dart';
 import '../../widgets/progress_snack_bar.dart';
+import '../../../util/artwork_changes.dart';
 import '../../../util/playlist_artwork.dart';
 import '../../../util/playlist_duration.dart';
 import '../../../util/remote_subtitle_labels.dart';
@@ -1610,11 +1611,28 @@ class _DetailContentState extends State<_DetailContent> {
       skipTraversal: true,
     );
     widget.prefs.addListener(_onPrefsChanged);
+    artworkChanges.addListener(_onArtworkChanged);
     _loadSeerrAppearances();
   }
 
   void _onPrefsChanged() {
     if (mounted) setState(() {});
+  }
+
+  /// This page's item had its server artwork changed: read its new image
+  /// tags once the server has caught up. The page's own Change Artwork
+  /// reloads it straight away, so the first announcement is left to that.
+  void _onArtworkChanged() {
+    final change = artworkChanges.value;
+    final id = viewModel.item?.id;
+    if (!mounted ||
+        change == null ||
+        !change.followUp ||
+        id == null ||
+        !change.itemIds.contains(id)) {
+      return;
+    }
+    unawaited(viewModel.refreshArtwork());
   }
 
   @override
@@ -1667,6 +1685,7 @@ class _DetailContentState extends State<_DetailContent> {
   @override
   void dispose() {
     widget.prefs.removeListener(_onPrefsChanged);
+    artworkChanges.removeListener(_onArtworkChanged);
     _scrollController.dispose();
     _contentFocusNode.dispose();
     for (final node in _sectionFocusNodes.values) {
@@ -18349,17 +18368,26 @@ class _AlbumHeader extends StatelessWidget {
     final albumArt = ClipRRect(
       borderRadius: AppRadius.circular(8),
       child: item.primaryImageTag != null
-          ? OfflineAwareImage(
-              imageUrl: imageApi.getPrimaryImageUrl(
-                item.id,
-                maxHeight: 400,
-                tag: item.primaryImageTag,
+          // A playlist's frame is drawn like a card's, so its shape shows
+          // even when the artwork inside is another shape.
+          ? ColoredBox(
+              color: isPlaylist
+                  ? theme.colorScheme.surfaceContainerHighest.withValues(
+                      alpha: 0.2,
+                    )
+                  : Colors.transparent,
+              child: OfflineAwareImage(
+                imageUrl: imageApi.getPrimaryImageUrl(
+                  item.id,
+                  maxHeight: 400,
+                  tag: item.primaryImageTag,
+                ),
+                width: albumWidth,
+                height: albumSize,
+                fit: isPlaylist ? BoxFit.contain : BoxFit.cover,
+                errorWidget: (_, _, _) =>
+                    _albumPlaceholder(albumWidth, albumSize),
               ),
-              width: albumWidth,
-              height: albumSize,
-              fit: isPlaylist ? BoxFit.contain : BoxFit.cover,
-              errorWidget: (_, _, _) =>
-                  _albumPlaceholder(albumWidth, albumSize),
             )
           : _albumPlaceholder(albumWidth, albumSize),
     );
