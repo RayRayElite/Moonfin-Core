@@ -26,7 +26,14 @@ Future<bool> Function(
 )?
 debugSavedPlaylistStart;
 
-enum _SavedAction { resume, restart, view, dismiss }
+enum _SavedAction {
+  resume,
+  restart,
+  view,
+  artworkFormat,
+  changeArtwork,
+  dismiss,
+}
 
 /// The signed-in account a saved-session action belongs to. Every await is
 /// followed by [wanted], so a switched account or a closed page stops it.
@@ -173,14 +180,16 @@ Future<void> showSavedPlaylistActions(
   await _act(context, scope, origin, action);
 }
 
-/// A Continue Playlists card's options: Resume, Restart, View Playlist and
-/// Dismiss. [readable] false leaves only Dismiss; [onView] null, for a
-/// playlist that is gone, leaves out View Playlist.
+/// A Continue Playlists card's options: Resume, Restart, View Playlist,
+/// Artwork Format, Change Artwork and Dismiss. [readable] false leaves out
+/// Resume and Restart; a null callback leaves out its action.
 Future<void> showContinuePlaylistActions(
   BuildContext context,
   PlaylistQueueOrigin origin, {
   required bool readable,
   VoidCallback? onView,
+  Future<void> Function()? onArtworkFormat,
+  Future<void> Function()? onChangeArtwork,
 }) async {
   final scope = _Scope.of(origin);
   if (scope == null || !scope.scoped()) return;
@@ -190,9 +199,19 @@ Future<void> showContinuePlaylistActions(
     canResume: readable,
     canRestart: readable,
     canView: onView != null,
+    canFormat: onArtworkFormat != null,
+    canChangeArtwork: onChangeArtwork != null,
   );
   if (action == _SavedAction.view) {
     if (context.mounted && scope.scoped()) onView?.call();
+    return;
+  }
+  if (action == _SavedAction.artworkFormat ||
+      action == _SavedAction.changeArtwork) {
+    if (!context.mounted || !scope.scoped()) return;
+    await (action == _SavedAction.artworkFormat
+        ? onArtworkFormat
+        : onChangeArtwork)?.call();
     return;
   }
   if (!context.mounted) return;
@@ -214,6 +233,8 @@ Future<void> _act(
     case _SavedAction.dismiss:
       await _dismiss(context, scope, scope.key(origin.playlistId));
     case _SavedAction.view:
+    case _SavedAction.artworkFormat:
+    case _SavedAction.changeArtwork:
       break;
   }
 }
@@ -224,12 +245,18 @@ Future<_SavedAction?> _pickAction(
   required bool canRestart,
   bool canResume = false,
   bool canView = false,
+  bool canFormat = false,
+  bool canChangeArtwork = false,
 }) {
   final l10n = AppLocalizations.of(context);
   final options = [
     if (canResume) (_SavedAction.resume, Icons.play_arrow, l10n.resume),
     if (canRestart) (_SavedAction.restart, Icons.restart_alt, l10n.restart),
     if (canView) (_SavedAction.view, Icons.playlist_play, l10n.openPlaylist),
+    if (canFormat)
+      (_SavedAction.artworkFormat, Icons.aspect_ratio, l10n.playlistArtworkAction),
+    if (canChangeArtwork)
+      (_SavedAction.changeArtwork, Icons.image_outlined, l10n.changeArtwork),
     (_SavedAction.dismiss, Icons.close, l10n.dismiss),
   ];
   return showFocusRestoringDialog<_SavedAction>(

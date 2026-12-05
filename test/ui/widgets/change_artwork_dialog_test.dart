@@ -130,6 +130,7 @@ const _filePicker = MethodChannel('miguelruivo.flutter.plugins.filepicker');
 void main() {
   late _FakeItemsApi items;
   late _FakeAdminItemsApi admin;
+  late _MockMediaServerClient client;
   late AppLocalizations l10n;
 
   setUp(() async {
@@ -137,7 +138,8 @@ void main() {
     GetIt.instance.registerSingleton<UserRepository>(UserRepository());
     items = _FakeItemsApi();
     admin = _FakeAdminItemsApi(items);
-    final client = _MockMediaServerClient();
+    client = _MockMediaServerClient();
+    when(() => client.serverType).thenReturn(ServerType.jellyfin);
     when(() => client.itemsApi).thenReturn(items);
     when(() => client.adminItemsApi).thenReturn(admin);
     when(() => client.imageApi).thenReturn(_FakeImageApi());
@@ -624,6 +626,20 @@ void main() {
       expect(items.item['BackdropImageTags'], ['blue', 'green']);
     },
   );
+
+  testWidgets('Plex is told it cannot remove artwork, and nothing is tried', (
+    tester,
+  ) async {
+    when(() => client.serverType).thenReturn(ServerType.plex);
+    await open(tester);
+
+    await tester.tap(find.text(l10n.clearAllArtworkButton));
+    await settle(tester);
+
+    expect(find.text(l10n.artworkRemovalUnsupported), findsOneWidget);
+    expect(find.text(l10n.yes), findsNothing, reason: 'no confirmation');
+    expect(admin.deletes, isEmpty);
+  });
 
   testWidgets('closing without a change reports none', (tester) async {
     final result = await open(tester);

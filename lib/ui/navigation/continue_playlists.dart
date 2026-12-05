@@ -8,6 +8,7 @@ import 'package:go_router/go_router.dart';
 import 'package:playback_core/playback_core.dart';
 import 'package:server_core/server_core.dart';
 
+import '../../auth/repositories/user_repository.dart';
 import '../../data/models/aggregated_item.dart';
 import '../../data/offline/connectivity_aware_media_server_client.dart';
 import '../../data/services/connectivity_service.dart';
@@ -16,11 +17,15 @@ import '../../playback/playlist_session_model.dart';
 import '../../playback/playlist_session_playback.dart';
 import '../../playback/playlist_session_store.dart';
 import '../../preference/user_preferences.dart';
+import '../../util/home_refresh_helper.dart';
+import '../../util/playlist_artwork.dart';
 import '../../util/playlist_duration.dart';
 import '../screens/home/home_row_card_image.dart';
 import '../widgets/carousel_panel.dart';
+import '../widgets/change_artwork_dialog.dart';
 import '../widgets/focus/locked_focus_row.dart';
 import '../widgets/media_card.dart';
+import '../widgets/playlist_artwork_format_dialog.dart';
 import '../widgets/simple_info_row.dart';
 import 'destinations.dart';
 import 'saved_playlist_playback.dart';
@@ -123,6 +128,7 @@ class ContinuePlaylists extends ChangeNotifier {
     _server = sessions.factory.serverIdOf(active);
     _user = user;
     sessions.checkpoints.store.changes.addListener(_onChanged);
+    playlistArtworkImageChanges.addListener(_onArtworkImage);
     if (di.isRegistered<ConnectivityService>()) {
       _connectivity = di<ConnectivityService>()..addListener(_onConnectivity);
       _wasOffline = shouldUseOfflineCatalog();
@@ -283,7 +289,14 @@ class ContinuePlaylists extends ChangeNotifier {
     return true;
   }
 
+  /// New server artwork gets a new image tag, which only a fresh read of
+  /// the playlists brings.
+  void _onArtworkImage() {
+    if (!_disposed) unawaited(refresh(force: true));
+  }
+
   void _release() {
+    playlistArtworkImageChanges.removeListener(_onArtworkImage);
     _sessions?.checkpoints.store.changes.removeListener(_onChanged);
     _connectivity?.removeListener(_onConnectivity);
     _connectivity = null;
@@ -399,20 +412,74 @@ Future<void> openContinuePlaylist(
   return resumeSavedPlaylist(context, entry.origin);
 }
 
-/// Resume, Restart, View Playlist and Dismiss for [entry].
+/// Moves on when a playlist's server artwork was changed from a Continue
+/// Playlists card, so every list of sessions reads its new image.
+final ValueNotifier<int> playlistArtworkImageChanges = ValueNotifier<int>(0);
+
+/// The width over height of [entry]'s artwork: its playlist's shape.
+double continuePlaylistAspect(
+  UserPreferences prefs,
+  ContinuePlaylistEntry entry,
+) => playlistArtworkFormatFor(prefs, (
+  server: entry.key.server,
+  user: entry.key.user,
+  playlist: entry.key.playlist,
+)).aspectRatio;
+
+/// [continuePlaylistAspect] with the app's settings, or square without them.
+double _continuePlaylistAspectOf(ContinuePlaylistEntry entry) =>
+    GetIt.instance.isRegistered<UserPreferences>()
+    ? continuePlaylistAspect(GetIt.instance<UserPreferences>(), entry)
+    : 1;
+
+/// Resume, Restart, View Playlist, Artwork Format, Change Artwork (for an
+/// administrator) and Dismiss for [entry].
 Future<void> showContinuePlaylistEntryActions(
   BuildContext context,
   ContinuePlaylistEntry entry,
-) => showContinuePlaylistActions(
-  context,
-  entry.origin,
-  readable: entry.readable,
-  onView: entry.sourceUnavailable
-      ? null
-      : () => context.push(
-          Destinations.item(entry.key.playlist, serverId: entry.key.server),
-        ),
-);
+) {
+  final playlist = entry.playlist;
+  final reachable = !entry.sourceUnavailable && !entry.offline;
+  return showContinuePlaylistActions(
+    context,
+    entry.origin,
+    readable: entry.readable,
+    onView: entry.sourceUnavailable
+        ? null
+        : () => context.push(
+            Destinations.item(entry.key.playlist, serverId: entry.key.server),
+          ),
+    onArtworkFormat: entry.sourceUnavailable
+        ? null
+        : () => showPlaylistArtworkFormatDialog(
+            context,
+            target: (
+              server: entry.key.server,
+              user: entry.key.user,
+              playlist: entry.key.playlist,
+            ),
+            title: entry.name,
+          ),
+    // The same administrator check, dialog and server upload as the
+    // playlist's own menus; nothing is stored here.
+    onChangeArtwork: playlist != null && reachable && _isAdministrator()
+        ? () async {
+            final changed = await ChangeArtworkDialog.show(
+              context,
+              item: playlist,
+            );
+            if (changed) {
+              playlistArtworkImageChanges.value++;
+              refreshHomeRows(followUp: true);
+            }
+          }
+        : null,
+  );
+}
+
+bool _isAdministrator() =>
+    GetIt.instance.isRegistered<UserRepository>() &&
+    (GetIt.instance<UserRepository>().currentUser?.isAdministrator ?? false);
 
 /// A Continue Playlists card: the playlist's square artwork, its name, the
 /// saved movie or episode, where it is in the queue and how much of that
@@ -497,7 +564,7 @@ class ContinuePlaylistCard extends StatelessWidget {
         .getClientIfExists(entry.key.server);
     return client?.imageApi.getPrimaryImageUrl(
       playlist.id,
-      maxWidth: MediaCard.decodeMaxWidthFor(1),
+      maxWidth: MediaCard.decodeMaxWidthFor(aspectRatio),
       tag: tag,
     );
   }
@@ -545,6 +612,8 @@ class ContinuePlaylistCard extends StatelessWidget {
       itemType: 'Playlist',
       width: width,
       aspectRatio: aspectRatio,
+      // The whole artwork in the playlist's shape, never cropped.
+      fitImage: true,
       playedPercentage: progress == null ? null : progress * 100,
       focusColor: focusColor,
       cardFocusExpansion: cardFocusExpansion,
@@ -770,11 +839,13 @@ class ContinuePlaylistsSectionState extends State<ContinuePlaylistsSection> {
   @override
   void initState() {
     super.initState();
+    playlistArtworkRevision.addListener(_changed);
     unawaited(_sessions.refresh());
   }
 
   @override
   void dispose() {
+    playlistArtworkRevision.removeListener(_changed);
     _sessions
       ..removeListener(_changed)
       ..dispose();
@@ -787,7 +858,10 @@ class ContinuePlaylistsSectionState extends State<ContinuePlaylistsSection> {
     if (all.isEmpty) return const SizedBox.shrink();
     final l10n = AppLocalizations.of(context);
     final entries = all.take(ContinuePlaylistsSection.shown).toList();
+    // [width] is the square card; a portrait one keeps its height.
     final width = widget.cardWidth;
+    final aspects = [for (final entry in entries) _continuePlaylistAspectOf(entry)];
+    final mixed = aspects.any((aspect) => aspect != 1);
     final expansion = MediaCard.focusHeadroom(width, expansion: true);
     // The row's padding comes out of its height.
     final height =
@@ -826,6 +900,7 @@ class ContinuePlaylistsSectionState extends State<ContinuePlaylistsSection> {
             itemKey: (entry, _) => entry.key.playlist,
             height: height,
             itemExtent: width,
+            itemExtentOf: mixed ? (index) => width * aspects[index] : null,
             itemSpacing: MediaCard.focusGap(width),
             padding: EdgeInsets.fromLTRB(pad, 4 + expansion, pad, 4),
             clipBehavior: Clip.none,
@@ -836,11 +911,12 @@ class ContinuePlaylistsSectionState extends State<ContinuePlaylistsSection> {
               isUp ? widget.onUp() : widget.onDown();
               return true;
             },
-            itemBuilder: (context, entry, _, focused) => Align(
+            itemBuilder: (context, entry, index, focused) => Align(
               alignment: Alignment.bottomCenter,
               child: ContinuePlaylistCard(
                 entry: entry,
-                width: width,
+                width: width * aspects[index],
+                aspectRatio: aspects[index],
                 focused: focused,
                 focusColor: widget.focusColor,
                 onTap: () => unawaited(openContinuePlaylist(context, entry)),

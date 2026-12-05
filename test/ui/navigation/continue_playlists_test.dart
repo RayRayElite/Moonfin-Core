@@ -4,6 +4,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:get_it/get_it.dart';
+import 'package:moonfin/auth/models/user.dart';
+import 'package:moonfin/auth/repositories/user_repository.dart';
 import 'package:moonfin/data/models/aggregated_item.dart';
 import 'package:moonfin/data/offline/offline_catalog.dart';
 import 'package:moonfin/data/services/media_server_client_factory.dart';
@@ -758,6 +760,63 @@ void main() {
       expect(client.itemsApi.playlistChecks, 0, reason: 'no server writes');
     });
 
+    Future<UserPreferences> withSettings({required bool admin}) async {
+      SharedPreferences.setMockInitialValues({});
+      final preferenceStore = PreferenceStore();
+      await preferenceStore.init();
+      final prefs = UserPreferences(preferenceStore);
+      final users = UserRepository()
+        ..setCurrentUser(
+          PrivateUser(
+            id: 'u',
+            name: 'Test',
+            serverId: 's',
+            accessToken: 'token',
+            lastUsed: DateTime(2026),
+            isAdministrator: admin,
+          ),
+        );
+      GetIt.instance
+        ..registerSingleton<UserPreferences>(prefs)
+        ..registerSingleton<UserRepository>(users);
+      return prefs;
+    }
+
+    testWidgets('anyone can pick the artwork shape; it only redraws the card', (
+      tester,
+    ) async {
+      await tester.runAsync(() => withSettings(admin: false));
+      await show(tester);
+      ContinuePlaylistCard card(String name) => tester.widget(
+        find.ancestor(
+          of: find.text(name),
+          matching: find.byType(ContinuePlaylistCard),
+        ),
+      );
+      expect(card('Morning').aspectRatio, 1);
+      await tester.longPress(find.text('Morning'));
+      await tester.pumpAndSettle();
+      expect(find.text('Change Artwork'), findsNothing, reason: 'admins only');
+      await tester.tap(find.text('Artwork Format'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Portrait'));
+      await settle(tester);
+      expect(card('Morning').aspectRatio, 2 / 3);
+      expect(card('Morning').width, closeTo(150 * 2 / 3, 0.01));
+      expect(card('Evening').aspectRatio, 1, reason: 'only that playlist');
+      expect(launched, isEmpty);
+      expect(client.itemsApi.playlistChecks, 0, reason: 'no server writes');
+    });
+
+    testWidgets('an administrator also gets Change Artwork', (tester) async {
+      await tester.runAsync(() => withSettings(admin: true));
+      await show(tester);
+      await tester.longPress(find.text('Morning'));
+      await tester.pumpAndSettle();
+      expect(find.text('Artwork Format'), findsOneWidget);
+      expect(find.text('Change Artwork'), findsOneWidget);
+    });
+
     testWidgets('a deleted playlist stays, without Open Playlist', (
       tester,
     ) async {
@@ -767,6 +826,7 @@ void main() {
       await tester.longPress(find.text('Morning'));
       await tester.pumpAndSettle();
       expect(find.text('Open Playlist'), findsNothing);
+      expect(find.text('Artwork Format'), findsNothing);
       expect(find.text('Resume'), findsOneWidget);
     });
   });

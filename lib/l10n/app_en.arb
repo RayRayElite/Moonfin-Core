@@ -14162,6 +14162,37 @@
   "autoHdrSwitching": "Auto HDR Switching",
   "autoHdrSwitchingDescription": "Automatically enable HDR for HDR video playback and restore display mode on exit.",
   "whenFullscreen": "When fullscreen",
+  "playlistArtworkFormat": "Playlist Artwork Format",
+  "@playlistArtworkFormat": {
+    "description": "Setting for the shape playlist artwork is drawn in, square or portrait"
+  },
+  "playlistArtworkFormatDescription": "The shape of playlist artwork on Home, in the playlist library and on playlist pages. Any playlist can choose its own from its options menu.",
+  "@playlistArtworkFormatDescription": {
+    "description": "Explains the Playlist Artwork Format setting"
+  },
+  "playlistArtworkAction": "Artwork Format",
+  "@playlistArtworkAction": {
+    "description": "Menu action that picks the artwork shape for one playlist"
+  },
+  "playlistArtworkSquare": "Square",
+  "@playlistArtworkSquare": {
+    "description": "Square 1:1 playlist artwork"
+  },
+  "playlistArtworkPortrait": "Portrait",
+  "@playlistArtworkPortrait": {
+    "description": "Portrait 2:3 playlist artwork"
+  },
+  "playlistArtworkInherit": "Library Default ({format})",
+  "@playlistArtworkInherit": {
+    "description": "Choice that makes one playlist follow the library-wide artwork shape, naming that shape, for example Library Default (Square)",
+    "placeholders": {
+      "format": {"type": "String"}
+    }
+  },
+  "artworkRemovalUnsupported": "This server can't remove artwork. Choose another image instead.",
+  "@artworkRemovalUnsupported": {
+    "description": "Shown when the server (Plex) cannot delete an item's artwork"
+  },
   "changeArtwork": "Change Artwork",
   "missing": "Missing",
   "clearAllArtworkButton": "Clear all artwork?",

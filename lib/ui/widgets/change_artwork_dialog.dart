@@ -788,7 +788,21 @@ class _ChangeArtworkDialogState extends State<ChangeArtworkDialog> {
     return result ?? false;
   }
 
+  /// Says so instead of trying when the server can't remove artwork.
+  bool _artworkRemovalRefused() {
+    if (GetIt.instance<MediaServerClient>().features.supportsArtworkRemoval) {
+      return false;
+    }
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(AppLocalizations.of(context).artworkRemovalUnsupported),
+      ),
+    );
+    return true;
+  }
+
   Future<void> _deleteImage(String category, {int? imageIndex}) async {
+    if (_artworkRemovalRefused()) return;
     final confirm = await _showConfirmClear(category);
     if (!confirm) return;
 
@@ -830,6 +844,7 @@ class _ChangeArtworkDialogState extends State<ChangeArtworkDialog> {
   }
 
   Future<void> _clearAllArtwork() async {
+    if (_artworkRemovalRefused()) return;
     final l10n = AppLocalizations.of(context);
     final itemId = _item.id;
     final confirm = await showDialog<bool>(

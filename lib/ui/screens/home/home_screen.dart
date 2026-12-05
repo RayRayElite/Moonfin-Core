@@ -66,6 +66,7 @@ import '../../../util/focus/scroll_utils.dart';
 import '../../../util/artwork_request_size.dart';
 import '../../../util/device_performance.dart';
 import '../../../util/platform_detection.dart';
+import '../../../util/playlist_artwork.dart';
 import '../../../util/server_url.dart';
 import '../../../util/trace.dart';
 import '../../../util/wheel_scroll_controller.dart';
@@ -170,8 +171,9 @@ typedef ContinuePlaylistsRowGeometry = ({
   double extent,
 });
 
-/// The tallest artwork a Continue Playlists card shows: square playlist art.
-/// Taller artwork would only change this, since everything else is measured.
+/// The shape the row is measured with: square playlist art [side] tall. A
+/// portrait playlist keeps that height and is narrower, so the row's height
+/// and spacing never change with the shapes it shows.
 const double _kContinuePlaylistsAspect = 1;
 
 /// The room [_titledRow]'s scroll buttons take: a compact [IconButton].
@@ -344,8 +346,17 @@ Widget continuePlaylistsCards(
   ValueChanged<bool>? onFocusChange,
   LockedFocusVerticalNav? onVerticalNavigation,
   VoidCallback? onLeftEdge,
+  double Function(ContinuePlaylistEntry entry)? aspectOf,
 }) {
   final l10n = AppLocalizations.of(context);
+  // Each session's artwork shape, [side] tall whatever the shape.
+  final aspects = [
+    for (final entry in cards)
+      entry == null
+          ? _kContinuePlaylistsAspect
+          : (aspectOf?.call(entry) ?? _kContinuePlaylistsAspect),
+  ];
+  final mixed = aspects.any((aspect) => aspect != _kContinuePlaylistsAspect);
   void open(ContinuePlaylistEntry? entry) => unawaited(
     entry == null
         ? showSavedPlaylistPlayback(context)
@@ -372,6 +383,11 @@ Widget continuePlaylistsCards(
     focusNode: focusNode,
     height: geometry.cards,
     itemExtent: side,
+    itemExtentOf: mixed
+        ? (index) =>
+              side * (index < aspects.length ? aspects[index] : 1) /
+              _kContinuePlaylistsAspect
+        : null,
     itemSpacing: itemSpacing,
     leadingPadding: leadingPadding,
     clipBehavior: cardExpansion ? Clip.none : Clip.hardEdge,
@@ -402,8 +418,8 @@ Widget continuePlaylistsCards(
             )
           : ContinuePlaylistCard(
               entry: entry,
-              width: side,
-              aspectRatio: _kContinuePlaylistsAspect,
+              width: side * aspects[idx] / _kContinuePlaylistsAspect,
+              aspectRatio: aspects[idx],
               focused: isFocused,
               focusColor: focusColor,
               cardFocusExpansion: cardExpansion,
@@ -1747,6 +1763,14 @@ class _ContentRowsState extends State<_ContentRows>
     return usesMedia3ForInlinePreview();
   }
 
+  /// A playlist's artwork shape changes its cards' widths.
+  void _onPlaylistArtworkChanged() {
+    if (!mounted) return;
+    _invalidateStaticRowHeightCache();
+    _invalidateRowTargetOffsetCache();
+    setState(() {});
+  }
+
   void _onPreviewPrefsChanged() {
     if (!mounted) return;
 
@@ -1816,6 +1840,7 @@ class _ContentRowsState extends State<_ContentRows>
     TopToolbar.isFocusedNotifier.addListener(_onGlobalFocusChanged);
     _lastMedia3PreviewPreference = _useMedia3InlinePreview();
     widget.prefs.addListener(_onPreviewPrefsChanged);
+    playlistArtworkRevision.addListener(_onPlaylistArtworkChanged);
     _previousFocusContentFromNavbarCallback =
         NavigationLayout.focusContentFromNavbarNotifier.value;
     NavigationLayout.focusContentFromNavbarNotifier.value =
@@ -2029,6 +2054,7 @@ class _ContentRowsState extends State<_ContentRows>
     widget.mediaBarViewModel.removeListener(_onMediaBarStateChanged);
     _mainPlaybackSub?.cancel();
     widget.prefs.removeListener(_onPreviewPrefsChanged);
+    playlistArtworkRevision.removeListener(_onPlaylistArtworkChanged);
     _rowKeys.clear();
     for (final controller in _rowHorizontalControllers.values) {
       controller.dispose();
@@ -3284,7 +3310,12 @@ class _ContentRowsState extends State<_ContentRows>
         : homeRowImageTypeForRow(row, prefs);
     var maxImageHeight = 0.0;
     for (final item in row.items) {
-      final aspectRatio = aspectRatioForRowItem(item, row, rowImageType);
+      final aspectRatio = aspectRatioForRowItem(
+        item,
+        row,
+        rowImageType,
+        prefs: prefs,
+      );
       final imageHeight =
           (aspectRatio > 1
               ? posterSize.landscapeHeight.toDouble()
@@ -3777,7 +3808,12 @@ class _ContentRowsState extends State<_ContentRows>
         maxCardHeight = imageHeight + (budget * metadataScale);
       } else {
         for (final item in row.items) {
-          final aspectRatio = aspectRatioForRowItem(item, row, rowImageType);
+          final aspectRatio = aspectRatioForRowItem(
+            item,
+            row,
+            rowImageType,
+            prefs: prefs,
+          );
           final imageHeight = (aspectRatio > 1
               ? posterSize.landscapeHeight.toDouble()
               : posterSize.portraitHeight.toDouble()) * platformScale;
@@ -6266,6 +6302,7 @@ class _ContentRowsState extends State<_ContentRows>
         geometry: geometry,
         side: side,
         cards: cards,
+        aspectOf: (entry) => continuePlaylistAspect(widget.prefs, entry),
         focusColor: focusColor,
         cardExpansion: cardExpansion,
         itemSpacing: _rowItemSpacing(side, cardExpansion),
@@ -6569,7 +6606,18 @@ class _ContentRowsState extends State<_ContentRows>
     final v2ImageHeight =
         modernImageHeight(posterSize, platformScale);
     final v2MetadataHeightBudget = _v2MetadataBudgetFor(row, prefs);
-    final v2PortraitAspect = row.isAudio ? 1.0 : 2 / 3;
+    // A playlist card takes its artwork shape. Cards that all share one
+    // shape size the row as before; mixed shapes keep one height and give
+    // each card its own width.
+    final v2CardAspects = isRowsV2 && !isModernMyMediaStatic
+        ? [for (final item in row.items) modernRowCardAspect(row, item, prefs)]
+        : const <double>[];
+    final v2MixedAspects = v2CardAspects.any(
+      (aspect) => aspect != v2CardAspects.first,
+    );
+    final v2PortraitAspect = v2CardAspects.isNotEmpty && !v2MixedAspects
+        ? v2CardAspects.first
+        : (row.isAudio ? 1.0 : 2 / 3);
     final v2FocusedAspect = row.isAudio ? 1.0 : 16 / 9;
     final v2PortraitWidth = v2ImageHeight * v2PortraitAspect;
     final v2FocusedWidth = v2ImageHeight * v2FocusedAspect;
@@ -6602,7 +6650,12 @@ class _ContentRowsState extends State<_ContentRows>
     double maxCardHeight = 0;
     double maxImageHeight = 0;
     double firstCardWidth = 0;
+    // Each card's unfocused width, when a playlist's shape makes them differ.
+    var cardWidths = <double>[];
     if (isRowsV2) {
+      if (v2MixedAspects) {
+        cardWidths = [for (final aspect in v2CardAspects) v2ImageHeight * aspect];
+      }
       maxImageHeight = v2ImageHeight;
       maxCardHeight = v2ImageHeight + (v2MetadataHeightBudget * metadataScale);
       firstCardWidth = isModernMyMediaStatic
@@ -6619,7 +6672,12 @@ class _ContentRowsState extends State<_ContentRows>
       }
     } else {
       for (final item in row.items) {
-        final ar = aspectRatioForRowItem(item, row, rowImageType);
+        final ar = aspectRatioForRowItem(
+          item,
+          row,
+          rowImageType,
+          prefs: prefs,
+        );
         final height =
             (ar > 1
                 ? posterSize.landscapeHeight.toDouble()
@@ -6630,6 +6688,12 @@ class _ContentRowsState extends State<_ContentRows>
             height + (_classicCardMetadataFor(row) * metadataScale);
         if (cardHeight > maxCardHeight) maxCardHeight = cardHeight;
         if (firstCardWidth == 0) firstCardWidth = height * ar;
+        cardWidths.add(height * ar);
+      }
+      // Only a playlist's shape changes how a row scrolls here.
+      if (!row.items.any((item) => item.type == 'Playlist') ||
+          cardWidths.every((width) => width == cardWidths.first)) {
+        cardWidths = [];
       }
       maxCardHeight += _classicRowPadding(row, prefs);
     }
@@ -6683,6 +6747,8 @@ class _ContentRowsState extends State<_ContentRows>
     final glide = isRowsV2 &&
             !row.isAudio &&
             !isModernMyMediaStatic &&
+            // The glide moves by one card width, so mixed shapes go without.
+            !v2MixedAspects &&
             !PlatformDetection.useMobileUi
         ? (_rowGlide(rowIndex)..growth = v2FocusedWidth - v2PortraitWidth)
         : null;
@@ -6712,6 +6778,11 @@ class _ContentRowsState extends State<_ContentRows>
               ? lockedRowHeight - _carouselPanelExtent(desktopScale)
               : lockedRowHeight,
           itemExtent: firstCardWidth,
+          itemExtentOf: cardWidths.isEmpty
+              ? null
+              : (index) => index < cardWidths.length
+                    ? cardWidths[index]
+                    : firstCardWidth,
           itemSpacing: itemSpacing,
           leadingPadding: isRowsV2 ? _kHomeRowLabelInset : 0,
           glide: glide,
@@ -6807,7 +6878,12 @@ class _ContentRowsState extends State<_ContentRows>
               width: firstCardWidth,
               aspectRatio: isRowsV2
                   ? v2PortraitAspect
-                  : aspectRatioForRowItem(row.items.first, row, rowImageType),
+                  : aspectRatioForRowItem(
+                      row.items.first,
+                      row,
+                      rowImageType,
+                      prefs: prefs,
+                    ),
               isFocused: isFocused,
               isRowsV2: isRowsV2,
               focusColor: focusColor,
@@ -6847,13 +6923,17 @@ class _ContentRowsState extends State<_ContentRows>
                 isMyMediaRow: true,
               );
             } else {
+              final itemAspect = idx < v2CardAspects.length
+                  ? v2CardAspects[idx]
+                  : v2PortraitAspect;
+              final itemWidth = v2ImageHeight * itemAspect;
               width = canUseExpandedV2Card
-                  ? v2PortraitWidth * (1 - v2Open) +
+                  ? itemWidth * (1 - v2Open) +
                       v2FocusedWidthForCurrentViewport * v2Open
-                  : v2PortraitWidth;
+                  : itemWidth;
               // A growing card keeps its height while it widens.
               ar = !canUseExpandedV2Card
-                  ? v2PortraitAspect
+                  ? itemAspect
                   : (glide == null ? v2FocusedAspect : width / v2ImageHeight);
               final posterUrl = v2PosterUrl = _cachedRowImageUrl(
                 item,
@@ -7081,7 +7161,9 @@ class _ContentRowsState extends State<_ContentRows>
                     itemType: item.type,
                     seerrMediaType: showMediaTypeBadges ? item.seerrMediaType : null,
                     seerrStatus: item.seerrStatus,
-                    fitImage: hasWideProgramImage(item),
+                    // A playlist's artwork is shown whole in its shape.
+                    fitImage:
+                        hasWideProgramImage(item) || item.type == 'Playlist',
                     isGenreFallback: (row.rowType == HomeRowType.genres && row.id == 'genres') &&
                         (() {
                           final primaryAr = item.rawData['PrimaryImageAspectRatio'] as num?;
@@ -7189,6 +7271,11 @@ class _ContentRowsState extends State<_ContentRows>
                                   index: idx,
                                   itemCount: row.items.length,
                                   itemExtent: firstCardWidth,
+                                  itemExtentOf: cardWidths.isEmpty
+                                      ? null
+                                      : (i) => i < cardWidths.length
+                                            ? cardWidths[i]
+                                            : firstCardWidth,
                                   itemSpacing: itemSpacing,
                                   // A gliding card is still growing here, so
                                   // the details are sized for the full card.

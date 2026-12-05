@@ -22,10 +22,12 @@ import '../../../preference/preference_constants.dart';
 import '../../../preference/user_preferences.dart';
 import '../../../util/home_refresh_helper.dart';
 import '../../../util/item_watch_state.dart';
+import '../../../util/playlist_artwork.dart';
 import '../../../data/services/item_membership_service.dart';
 import '../../navigation/destinations.dart';
 import '../add_to_collection_dialog.dart';
 import '../add_to_playlist_dialog.dart';
+import '../playlist_artwork_format_dialog.dart';
 import '../remove_from_collection_dialog.dart';
 import '../remove_from_playlist_dialog.dart';
 import '../adaptive/adaptive_dialog.dart';
@@ -531,7 +533,34 @@ List<ItemContextAction> contextActionsFor(
 
   }
 
+  // A playlist's artwork shape is only stored on this device, so anyone can
+  // pick it.
+  final artworkTarget =
+      type == 'Playlist' ? playlistArtworkTargetOf(item) : null;
+  if (artworkTarget != null) {
+    actions.add(ItemContextAction(
+      icon: Icons.aspect_ratio,
+      label: l10n.playlistArtworkAction,
+      onSelect: () async {
+        if (!context.mounted) return;
+        await showPlaylistArtworkFormatDialog(
+          context,
+          target: artworkTarget,
+          title: item.name,
+        );
+      },
+    ));
+  }
+
+  // A playlist's artwork goes through the active server's client, so only
+  // a playlist of that server offers it.
   final canChangeArtwork = (isMediaType ||
+          (type == 'Playlist' &&
+              isStoredServer(
+                item.serverId,
+                serverId: currentUser?.serverId ?? '',
+                baseUrl: client.baseUrl,
+              )) ||
           type == 'Folder' ||
           type == 'CollectionFolder' ||
           type == 'UserView' ||

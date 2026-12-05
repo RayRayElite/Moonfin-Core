@@ -190,6 +190,18 @@ enum FavoritesViewStyle {
   library,
 }
 
+/// The shape playlist artwork is drawn in. Square is the usual playlist
+/// collage; Portrait keeps a 2:3 poster whole.
+enum PlaylistArtworkFormat {
+  square,
+  portrait;
+
+  double get aspectRatio => this == portrait ? 2 / 3 : 1;
+}
+
+/// One playlist's artwork shape: the library-wide default, or its own.
+enum PlaylistArtworkChoice { inherit, square, portrait }
+
 enum HomeRowsStyle {
   v1,
   v2,

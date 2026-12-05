@@ -1268,6 +1268,13 @@ List<_SettingsSearchEntry> _buildSettingsSearchIndex({
         l10n.displayPlaylistsRows,
         subtitle: l10n.displayPlaylistsRowsSubtitle,
       ),
+    if (playlistsOnAnyServer)
+      rowToggles.leaf(
+        'pref_playlist_artwork_format',
+        l10n.playlistArtworkFormat,
+        subtitle: l10n.playlistArtworkFormatDescription,
+        keywords: ['playlist', 'artwork', 'poster', 'square', 'portrait'],
+      ),
     rowToggles.leaf(
       'pref_display_rewatch_row',
       'Display Rewatch Row',

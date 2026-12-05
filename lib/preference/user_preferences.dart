@@ -929,6 +929,8 @@ class UserPreferences extends ChangeNotifier {
     'loading_animation_speed',
     'show_loading_animation_text',
     'pref_continue_watching_default_action',
+    // Per account but never synced: the shape playlist artwork takes.
+    'pref_playlist_artwork_format',
   };
 
   bool _isScopedPreference<T>(Preference<T> pref) {
@@ -4336,6 +4338,26 @@ class UserPreferences extends ChangeNotifier {
   ) => Preference(
     key: 'pref_plex_user_configuration_${serverId}_$userId',
     defaultValue: '',
+  );
+
+  /// The shape every playlist's artwork takes unless it has its own. Stored
+  /// per account.
+  static final playlistArtworkFormat = EnumPreference(
+    key: 'pref_playlist_artwork_format',
+    defaultValue: PlaylistArtworkFormat.square,
+    values: PlaylistArtworkFormat.values,
+  );
+
+  /// One playlist's own artwork shape for [userId] on [serverId]. A few bytes
+  /// per playlist, never an image.
+  static EnumPreference<PlaylistArtworkChoice> playlistArtworkChoice(
+    String serverId,
+    String userId,
+    String playlistId,
+  ) => EnumPreference(
+    key: 'pref_playlist_artwork_${serverId}_${userId}_$playlistId',
+    defaultValue: PlaylistArtworkChoice.inherit,
+    values: PlaylistArtworkChoice.values,
   );
 
   static Preference<bool> pluginSyncInitializedForServer(String serverKey) =>

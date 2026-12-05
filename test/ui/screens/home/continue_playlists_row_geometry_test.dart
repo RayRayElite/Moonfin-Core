@@ -72,6 +72,7 @@ void main() {
     double gap = 30,
     UserPreferences? carouselPrefs,
     ValueNotifier<int>? selected,
+    double Function(ContinuePlaylistEntry entry)? aspectOf,
   }) async {
     tester.view
       ..physicalSize = const Size(2400, 1800)
@@ -107,6 +108,7 @@ void main() {
                     cardExpansion: cardExpansion,
                     itemSpacing: MediaCard.focusGap(side),
                     focusNode: rowFocus,
+                    aspectOf: aspectOf,
                     onIndexChanged: (index, entry) {
                       if (entry != null) selected?.value = index;
                     },
@@ -223,6 +225,80 @@ void main() {
       );
     }
   }
+
+  testWidgets(
+    'portrait and square sessions keep one height and the accepted row',
+    (tester) async {
+      PlatformDetection.setInterfaceLayout(InterfaceLayout.desktop);
+      final entries = [for (var i = 0; i < 4; i++) _entry('$i', long: i == 1)];
+      // Sessions 1 and 3 are portrait.
+      double aspectOf(ContinuePlaylistEntry entry) =>
+          entry.key.playlist.codeUnitAt(0).isOdd ? 2 / 3 : 1;
+      for (final cardExpansion in [true, false]) {
+        for (final isRowsV2 in [false, true]) {
+          final scenario = 'expansion $cardExpansion, Modern $isRowsV2';
+          final square = await pumpRows(
+            tester,
+            side: 150,
+            textScale: 1,
+            isRowsV2: isRowsV2,
+            controls: true,
+            cardExpansion: cardExpansion,
+            entries: entries,
+          );
+          final mixed = await pumpRows(
+            tester,
+            side: 150,
+            textScale: 1,
+            isRowsV2: isRowsV2,
+            controls: true,
+            cardExpansion: cardExpansion,
+            entries: entries,
+            aspectOf: aspectOf,
+          );
+          expect(mixed, square, reason: scenario);
+          expectFits(tester, mixed, entries, scenario: scenario);
+          final cards = find.byType(ContinuePlaylistCard);
+          final sizes = [
+            for (var i = 0; i < entries.length; i++) tester.getSize(cards.at(i)),
+          ];
+          expect({for (final size in sizes) size.height}, hasLength(1));
+          expect(sizes[0].width, closeTo(150, 0.01), reason: scenario);
+          expect(sizes[1].width, closeTo(100, 0.01), reason: scenario);
+          // Right walks every card in order, whatever its width. The row
+          // remembers its last card, so start from the first.
+          rowFocus.requestFocus();
+          await tester.pumpAndSettle();
+          for (var i = 0; i < entries.length; i++) {
+            await tester.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
+            await tester.pumpAndSettle();
+          }
+          expect(
+            tester.widget<ContinuePlaylistCard>(cards.at(0)).focused,
+            isTrue,
+            reason: scenario,
+          );
+          for (var i = 1; i < entries.length; i++) {
+            await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+            await tester.pumpAndSettle();
+            expect(
+              tester.widget<ContinuePlaylistCard>(cards.at(i)).focused,
+              isTrue,
+              reason: '$scenario: card $i',
+            );
+          }
+          expectFits(tester, mixed, entries, scenario: '$scenario, focused');
+          // The row remembers its card by hub, so leave it on the first.
+          for (var i = 0; i < entries.length; i++) {
+            await tester.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
+            await tester.pumpAndSettle();
+          }
+          rowFocus.unfocus();
+          await tester.pumpAndSettle();
+        }
+      }
+    },
+  );
 
   for (final layout in [
     InterfaceLayout.desktop,

@@ -23,6 +23,7 @@ import '../../../preference/preference_constants.dart';
 import '../../../preference/user_preferences.dart';
 import '../../../ui/mixins/focus_state_mixin.dart';
 import '../../../util/accent_folding.dart';
+import '../../../util/playlist_artwork.dart';
 import '../../../util/original_title.dart';
 import '../../../util/artwork_request_size.dart';
 import '../home/home_row_prefetch.dart';
@@ -313,6 +314,7 @@ class _LibraryBrowseScreenState extends State<LibraryBrowseScreen>
   LibraryBrowseState? _lastState;
 
   void _onChanged() {
+    _playlistAspects = null;
     // A new sort or filter starts over at the top. The grid stayed up through
     // the reload, so its scroll and remembered card belong to the old list.
     if (_lastState == LibraryBrowseState.loading &&
@@ -606,9 +608,49 @@ class _LibraryBrowseScreenState extends State<LibraryBrowseScreen>
     return null;
   }
 
+  /// Each listed playlist's artwork shape, worked out once per change.
+  Map<String, double>? _playlistAspects;
+  List<AggregatedItem>? _playlistAspectsFor;
+
+  double _playlistAspect(AggregatedItem item) {
+    if (!identical(_playlistAspectsFor, _vm.items)) _playlistAspects = null;
+    final aspects = _playlistAspects ??= {
+      for (final listed in _vm.items)
+        if (listed.type == 'Playlist')
+          listed.id: playlistArtworkAspectOf(_prefs, listed) ?? 1.0,
+    };
+    _playlistAspectsFor = _vm.items;
+    return aspects[item.id] ??
+        playlistArtworkAspectOf(_prefs, item) ??
+        1.0;
+  }
+
+  /// The playlist library's cell shape: the library-wide format, so pages
+  /// loading later and one playlist's own choice never change the columns.
+  double _playlistGridAspect() =>
+      _prefs.get(UserPreferences.playlistArtworkFormat).aspectRatio;
+
+  /// A playlist narrower than its cell keeps the cell's height and sits in
+  /// its middle; a wider one fills the cell's width and is shorter.
+  Widget _fitToPlaylistCell(AggregatedItem item, Widget card) {
+    if (!_vm.isPlaylistBrowse || item.type != 'Playlist') return card;
+    final factor = _playlistAspect(item) / _playlistGridAspect();
+    if (factor >= 1) return card;
+    return Align(
+      alignment: Alignment.topCenter,
+      child: FractionallySizedBox(widthFactor: factor, child: card),
+    );
+  }
+
   double _cardWidth() {
     final desktopScale = _desktopUiScaleFactor();
-    if (_vm.isMusicBrowse || _vm.isPlaylistBrowse) {
+    if (_vm.isPlaylistBrowse) {
+      // Square cards keep their accepted size; portrait ones keep its height.
+      return _vm.posterSize.portraitHeight.toDouble() *
+          _playlistGridAspect() *
+          desktopScale;
+    }
+    if (_vm.isMusicBrowse) {
       return _vm.posterSize.portraitHeight.toDouble() * desktopScale;
     }
     final posterSize = _vm.posterSize;
@@ -629,7 +671,8 @@ class _LibraryBrowseScreenState extends State<LibraryBrowseScreen>
   }
 
   double _gridBaseAspectRatio() {
-    if (_vm.isMusicBrowse || _vm.isPlaylistBrowse) return 1.0;
+    if (_vm.isPlaylistBrowse) return _playlistGridAspect();
+    if (_vm.isMusicBrowse) return 1.0;
     if (_vm.isFilterBrowse) return _selectedImageAspectRatio();
     if (_vm.imageType != ImageType.poster &&
         _vm.items.isNotEmpty &&
@@ -644,6 +687,9 @@ class _LibraryBrowseScreenState extends State<LibraryBrowseScreen>
   }
 
   double _itemAspectRatio(AggregatedItem item) {
+    if (item.type == 'Playlist' && _vm.isPlaylistBrowse) {
+      return _playlistAspect(item);
+    }
     if (_vm.isMusicBrowse || _vm.isPlaylistBrowse) return 1.0;
     if (_vm.isFilterBrowse) return _selectedImageAspectRatio();
     if (_vm.isNavigableFolder(item) && _vm.imageType != ImageType.poster) {
@@ -1894,6 +1940,7 @@ class _LibraryBrowseScreenState extends State<LibraryBrowseScreen>
         imageUrl: _imageUrl(item, cellWidth: cellWidth),
         width: double.infinity,
         aspectRatio: itemAspectRatio,
+        fitImage: item.type == 'Playlist' && _vm.isPlaylistBrowse,
         isBanner: _vm.imageType == ImageType.banner,
         focusColor: focusColor,
         focusNode: getGridItemFocusNode(index),
@@ -1987,7 +2034,10 @@ class _LibraryBrowseScreenState extends State<LibraryBrowseScreen>
       );
     }
 
-    return isGrouped ? Builder(builder: card) : card(null);
+    return _fitToPlaylistCell(
+      item,
+      isGrouped ? Builder(builder: card) : card(null),
+    );
   }
 
   Widget _buildGroupedHorizontalRows(
@@ -2157,7 +2207,9 @@ class _LibraryBrowseScreenState extends State<LibraryBrowseScreen>
                       // what tells the sliver where the list ends.
                       if (index >= items.length) return null;
                       final item = items[index];
-                      return MediaCard(
+                      return _fitToPlaylistCell(
+                        item,
+                        MediaCard(
                         posterBadgeItemId: item.id,
                         recordingItemId: item.id,
                         imageOverlays: mergedServerCountOverlays(context, item),
@@ -2171,6 +2223,8 @@ class _LibraryBrowseScreenState extends State<LibraryBrowseScreen>
                         imageUrl: _imageUrl(item, cellWidth: actualCellWidth),
                         width: double.infinity,
                         aspectRatio: _itemAspectRatio(item),
+                        fitImage:
+                            item.type == 'Playlist' && _vm.isPlaylistBrowse,
                         focusColor: focusColor,
                         focusNode: getGridItemFocusNode(index),
                         cardFocusExpansion: cardFocusExpansion,
@@ -2216,6 +2270,7 @@ class _LibraryBrowseScreenState extends State<LibraryBrowseScreen>
                           onChanged: () => setState(() {}),
                         ),
                         onTap: () => _onItemTap(item),
+                      ),
                       );
                     },
                     childCount: items.length,

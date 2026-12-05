@@ -79,6 +79,7 @@ import '../../widgets/quick_return_wrapper.dart';
 import '../../widgets/detail_reviews.dart';
 import '../../widgets/trailer_picker.dart';
 import '../../widgets/progress_snack_bar.dart';
+import '../../../util/playlist_artwork.dart';
 import '../../../util/playlist_duration.dart';
 import '../../../util/remote_subtitle_labels.dart';
 import '../../../util/subtitle_appearance_schedule.dart';
@@ -116,6 +117,7 @@ import '../../widgets/seerr/seerr_streaming_row.dart';
 import '../../widgets/seerr/seerr_status_dot.dart';
 import '../../widgets/seerr/seerr_status_pill.dart';
 import '../../widgets/change_artwork_dialog.dart';
+import '../../widgets/playlist_artwork_format_dialog.dart';
 import '../../widgets/navigation_layout.dart';
 import '../../widgets/bottom_nav/bottom_navbar.dart';
 import '../../widgets/horizontal_scroll_section.dart';
@@ -3444,6 +3446,7 @@ class _DetailContentState extends State<_DetailContent> {
     final l10n = AppLocalizations.of(context);
     final isAudiobook = _isAudiobookCollectionItem(item);
     final isPlaylist = item.type == 'Playlist';
+    final artworkTarget = isPlaylist ? playlistArtworkTargetOf(item) : null;
     final canManagePlaylistTracks =
         isPlaylist && viewModel.canManagePlaylistTracks;
     final canDeleteItem = item.canDelete;
@@ -3492,6 +3495,7 @@ class _DetailContentState extends State<_DetailContent> {
         imageApi: viewModel.imageApi,
         isAudiobook: isAudiobook,
         runtime: viewModel.playlistRuntime,
+        artworkAspect: playlistArtworkAspectOf(widget.prefs, item) ?? 1,
         onRenameRequested: isPlaylist
             ? () => _showRenamePlaylistDialog(context, item)
             : null,
@@ -3539,6 +3543,13 @@ class _DetailContentState extends State<_DetailContent> {
         onDeletePlaylist: canDeleteItem
             ? () => _confirmDeleteServerItem(context, item)
             : null,
+        onArtworkFormat: artworkTarget == null
+            ? null
+            : () => showPlaylistArtworkFormatDialog(
+                context,
+                target: artworkTarget,
+                title: item.name,
+              ),
       ),
       if (viewModel.tracks.isNotEmpty) ...[
         const SizedBox(height: 24),
@@ -18311,11 +18322,15 @@ class _AlbumHeader extends StatelessWidget {
   final PlaylistRuntime? runtime;
   final VoidCallback? onRenameRequested;
 
+  /// Width over height of the artwork: a playlist's shape, else square.
+  final double artworkAspect;
+
   const _AlbumHeader({
     required this.item,
     required this.imageApi,
     this.isAudiobook = false,
     this.runtime,
+    this.artworkAspect = 1,
     this.onRenameRequested,
   });
 
@@ -18326,6 +18341,10 @@ class _AlbumHeader extends StatelessWidget {
     final safeTop = MediaQuery.of(context).padding.top;
     final desktopScale = _desktopUiScale();
     final albumSize = isMobile ? 150.0 : 200.0 * desktopScale;
+    // A playlist keeps the same height in either shape and shows its whole
+    // artwork.
+    final albumWidth = albumSize * artworkAspect;
+    final isPlaylist = item.type == 'Playlist';
 
     final albumArt = ClipRRect(
       borderRadius: AppRadius.circular(8),
@@ -18336,12 +18355,13 @@ class _AlbumHeader extends StatelessWidget {
                 maxHeight: 400,
                 tag: item.primaryImageTag,
               ),
-              width: albumSize,
+              width: albumWidth,
               height: albumSize,
-              fit: BoxFit.cover,
-              errorWidget: (_, _, _) => _albumPlaceholder(albumSize),
+              fit: isPlaylist ? BoxFit.contain : BoxFit.cover,
+              errorWidget: (_, _, _) =>
+                  _albumPlaceholder(albumWidth, albumSize),
             )
-          : _albumPlaceholder(albumSize),
+          : _albumPlaceholder(albumWidth, albumSize),
     );
 
     final info = Column(
@@ -18412,10 +18432,10 @@ class _AlbumHeader extends StatelessWidget {
     );
   }
 
-  Widget _albumPlaceholder(double size) {
+  Widget _albumPlaceholder(double width, double height) {
     return Container(
-      width: size,
-      height: size,
+      width: width,
+      height: height,
       color: Colors.white.withValues(alpha: 0.1),
       child: const AdaptiveIcon(Icons.album, color: Colors.white24, size: 64),
     );
@@ -18481,6 +18501,7 @@ class _AlbumActions extends StatelessWidget {
   final VoidCallback? onDownloadAll;
   final VoidCallback? onDeleteDownloaded;
   final VoidCallback? onDeletePlaylist;
+  final VoidCallback? onArtworkFormat;
 
   const _AlbumActions({
     required this.item,
@@ -18492,6 +18513,7 @@ class _AlbumActions extends StatelessWidget {
     this.onDownloadAll,
     this.onDeleteDownloaded,
     this.onDeletePlaylist,
+    this.onArtworkFormat,
   });
 
   void _playAndOpen(
@@ -18617,6 +18639,13 @@ class _AlbumActions extends StatelessWidget {
           icon: Icons.delete_sweep,
           onArrowDown: onPlayDown,
           onPressed: onDeleteDownloaded!,
+        ),
+      if (onArtworkFormat != null)
+        _DetailActionButton(
+          label: l10n.playlistArtworkAction,
+          icon: Icons.aspect_ratio,
+          onArrowDown: onPlayDown,
+          onPressed: onArtworkFormat!,
         ),
       if (onDeletePlaylist != null)
         _DetailActionButton(

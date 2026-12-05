@@ -46,6 +46,7 @@ double modernDetailsWidth({
   required double leadingInset,
   required double trailingInset,
   bool hovered = false,
+  double Function(int index)? itemExtentOf,
 }) {
   final cap = PlatformDetection.isTV
       ? maxWidth
@@ -55,13 +56,20 @@ double modernDetailsWidth({
   }
   final viewport = controller.position.viewportDimension;
   final stride = itemExtent + itemSpacing;
+  // Cards of different widths are summed one by one.
+  double extentOf(int i) => itemExtentOf?.call(i) ?? itemExtent;
+  double before(int count) => itemExtentOf == null
+      ? count * stride
+      : [
+          for (var i = 0; i < count; i++) extentOf(i) + itemSpacing,
+        ].fold(0.0, (sum, width) => sum + width);
   final contentWidth = leadingInset +
-      itemCount * stride -
+      before(itemCount) -
       itemSpacing +
-      (focusedWidth - itemExtent) +
+      (focusedWidth - extentOf(index)) +
       trailingInset;
   final maxOffset = (contentWidth - viewport).clamp(0.0, double.infinity);
-  final cardStart = leadingInset + index * stride;
+  final cardStart = leadingInset + before(index);
   final offset = hovered ? controller.offset : cardStart.clamp(0.0, maxOffset);
   return (viewport - (cardStart - offset) - trailingInset).clamp(0.0, cap);
 }
