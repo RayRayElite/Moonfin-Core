@@ -28,6 +28,7 @@ import '../../../../preference/user_preferences.dart';
 import '../../../../preference/preference_constants.dart';
 import '../upcoming_episode_badge.dart';
 import '../../../../util/date_format_util.dart';
+import '../../../../util/playlist_duration.dart';
 import '../../../../util/seerr_credits.dart';
 import '../../../../util/detail_playback_info.dart';
 import '../../../../util/detail_track_highlight.dart';
@@ -4463,6 +4464,8 @@ class _ModernDetailContentState extends State<ModernDetailContent> {
                 final count = _vm.tracks.length;
                 parts.add(l10n.trackCount(count));
               }
+              // A playlist's whole runtime, beside its count.
+              parts.addAll(playlistRuntimeParts(l10n, _vm.playlistRuntime));
               if (isAudiobookOrBook) {
                 parts.add(item.isAudiobook ? l10n.audiobooks : l10n.books);
               }

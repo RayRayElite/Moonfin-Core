@@ -10,7 +10,9 @@ import '../../l10n/current_app_localizations.dart';
 import '../../preference/detail_section_layout.dart';
 import '../../preference/preference_constants.dart';
 import '../../preference/user_preferences.dart';
+import '../../util/playlist_duration.dart';
 import '../models/aggregated_item.dart';
+import '../offline/connectivity_aware_media_server_client.dart';
 import '../models/lyrics.dart';
 import '../models/tmdb_item_ref.dart';
 import '../services/blocked_content_gate.dart';
@@ -430,6 +432,47 @@ class ItemDetailViewModel extends ChangeNotifier {
 
   List<AggregatedItem> _tracks = const [];
   List<AggregatedItem> get tracks => _tracks;
+
+  /// How many entries the response that loaded [tracks] said a playlist has,
+  /// and whether it came from the downloads catalog rather than the server.
+  int? _tracksReported;
+  bool _tracksOffline = false;
+
+  ({
+    AggregatedItem? item,
+    List<AggregatedItem> tracks,
+    int? reported,
+    PlaylistRuntime? runtime,
+  })?
+  _playlistRuntimeCache;
+
+  /// A playlist's combined runtime for its detail page, worked out once per
+  /// load of its entries. Null for anything but a playlist, or when neither
+  /// the whole playlist nor a server total is known.
+  PlaylistRuntime? get playlistRuntime {
+    final item = _item;
+    if (item == null || item.type != 'Playlist') return null;
+    final cached = _playlistRuntimeCache;
+    if (cached != null &&
+        identical(cached.item, item) &&
+        identical(cached.tracks, _tracks) &&
+        cached.reported == _tracksReported) {
+      return cached.runtime;
+    }
+    final runtime = playlistRuntimeOf(
+      playlist: item,
+      entries: _tracks,
+      reportedCount: _tracksReported,
+      offline: _tracksOffline,
+    );
+    _playlistRuntimeCache = (
+      item: item,
+      tracks: _tracks,
+      reported: _tracksReported,
+      runtime: runtime,
+    );
+    return runtime;
+  }
 
   List<AggregatedItem> _collectionItems = const [];
   List<AggregatedItem> get collectionItems => _collectionItems;
@@ -1611,6 +1654,8 @@ class ItemDetailViewModel extends ChangeNotifier {
             );
       final items = (data['Items'] as List?) ?? [];
       _tracks = _mapItems(items);
+      _tracksReported = (data['TotalRecordCount'] as num?)?.toInt();
+      _tracksOffline = shouldUseOfflineCatalog();
       notifyListeners();
     } catch (_) {}
   }

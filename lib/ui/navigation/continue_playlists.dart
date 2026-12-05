@@ -16,6 +16,7 @@ import '../../playback/playlist_session_model.dart';
 import '../../playback/playlist_session_playback.dart';
 import '../../playback/playlist_session_store.dart';
 import '../../preference/user_preferences.dart';
+import '../../util/playlist_duration.dart';
 import '../screens/home/home_row_card_image.dart';
 import '../widgets/carousel_panel.dart';
 import '../widgets/focus/locked_focus_row.dart';
@@ -589,27 +590,6 @@ String _timeLeft(AppLocalizations l10n, Duration left) {
   if (hours == 0) return l10n.guideMinutesLeft(minutes);
   if (minutes % 60 == 0) return l10n.guideHoursLeft(hours);
   return l10n.guideHoursMinutesLeft(hours, minutes % 60);
-}
-
-/// [value] as a playlist's long durations read: minutes, rounded up, under
-/// a day; days and hours, to the nearest hour, from a day on.
-String formatPlaylistDuration(AppLocalizations l10n, Duration value) {
-  final minutes = value.isNegative ? 0 : (value.inSeconds / 60).ceil();
-  if (minutes >= 24 * 60) {
-    final totalHours = (minutes / 60).round();
-    final days = totalHours ~/ 24;
-    final hours = totalHours % 24;
-    return hours == 0
-        ? l10n.playlistDurationDays(days)
-        : l10n.playlistDurationDaysHours(days, hours);
-  }
-  final hours = minutes ~/ 60;
-  if (hours > 0) {
-    return minutes % 60 == 0
-        ? l10n.playlistDurationHours(hours)
-        : l10n.playlistDurationHoursMinutes(hours, minutes % 60);
-  }
-  return l10n.playlistDurationMinutes(minutes);
 }
 
 /// "Session 41h 20m · 12h 5m left", then how many items have no duration

@@ -20,6 +20,7 @@ import 'package:moonfin/preference/user_preferences.dart';
 import 'package:moonfin/ui/widgets/bounded_network_image.dart';
 import 'package:moonfin/ui/widgets/carousel_panel.dart';
 import 'package:moonfin/util/platform_detection.dart';
+import 'package:moonfin/util/playlist_duration.dart';
 import 'package:jellyfin_preference/jellyfin_preference.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:playback_core/playback_core.dart';

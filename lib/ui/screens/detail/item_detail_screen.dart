@@ -79,6 +79,7 @@ import '../../widgets/quick_return_wrapper.dart';
 import '../../widgets/detail_reviews.dart';
 import '../../widgets/trailer_picker.dart';
 import '../../widgets/progress_snack_bar.dart';
+import '../../../util/playlist_duration.dart';
 import '../../../util/remote_subtitle_labels.dart';
 import '../../../util/subtitle_appearance_schedule.dart';
 import '../../../preference/preference_constants.dart';
@@ -3490,6 +3491,7 @@ class _DetailContentState extends State<_DetailContent> {
         item: item,
         imageApi: viewModel.imageApi,
         isAudiobook: isAudiobook,
+        runtime: viewModel.playlistRuntime,
         onRenameRequested: isPlaylist
             ? () => _showRenamePlaylistDialog(context, item)
             : null,
@@ -18306,12 +18308,14 @@ class _AlbumHeader extends StatelessWidget {
   final AggregatedItem item;
   final ImageApi imageApi;
   final bool isAudiobook;
+  final PlaylistRuntime? runtime;
   final VoidCallback? onRenameRequested;
 
   const _AlbumHeader({
     required this.item,
     required this.imageApi,
     this.isAudiobook = false,
+    this.runtime,
     this.onRenameRequested,
   });
 
@@ -18389,7 +18393,7 @@ class _AlbumHeader extends StatelessWidget {
           ),
         ],
         const SizedBox(height: 8),
-        _AlbumMeta(item: item, isAudiobook: isAudiobook),
+        _AlbumMeta(item: item, isAudiobook: isAudiobook, runtime: runtime),
       ],
     );
 
@@ -18421,8 +18425,13 @@ class _AlbumHeader extends StatelessWidget {
 class _AlbumMeta extends StatelessWidget {
   final AggregatedItem item;
   final bool isAudiobook;
+  final PlaylistRuntime? runtime;
 
-  const _AlbumMeta({required this.item, this.isAudiobook = false});
+  const _AlbumMeta({
+    required this.item,
+    this.isAudiobook = false,
+    this.runtime,
+  });
 
   @override
   Widget build(BuildContext context) {
@@ -18436,6 +18445,8 @@ class _AlbumMeta extends StatelessWidget {
             : AppLocalizations.of(context).trackCount(songCount),
       );
     }
+    // A playlist's whole runtime, beside its count.
+    parts.addAll(playlistRuntimeParts(AppLocalizations.of(context), runtime));
     if (item.genres.isNotEmpty) {
       final genresList = item.type == 'Playlist'
           ? item.genres
