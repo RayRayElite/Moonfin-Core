@@ -102,6 +102,7 @@ final class NativeApplePlayerViewController: UIViewController {
     var onSelectEpisodesSeason: ((String) -> Void)?
     var onSelectEpisode: ((String) -> Void)?
     var onEpisodesClosed: (() -> Void)?
+    var onOpenQueue: (() -> Void)?
     /// In a watch party, play and pause are asked of the room, which moves
     /// every player, so this one doesn't move itself.
     var onPartyAction: (([String: Any]) -> Void)?
@@ -141,6 +142,7 @@ final class NativeApplePlayerViewController: UIViewController {
     private var isFavorite = false
     private var canDownloadSubtitles = false
     private var canBrowseEpisodes = false
+    private var canBrowseQueue = false
     private weak var episodeBrowser: EpisodeBrowserViewController?
     /// The searching / downloading alert. Dart raises and clears it, so both
     /// halves of the flow report their own ending instead of the search one
@@ -278,7 +280,7 @@ final class NativeApplePlayerViewController: UIViewController {
     private enum Zone { case scrubber, buttons }
     private enum ControlId {
         case prev, skipBack, playPause, skipForward, next
-        case speed, chapters, episodes, subtitles, audio, cast, quality, zoom, info
+        case speed, chapters, episodes, queue, subtitles, audio, cast, quality, zoom, info
         case channels, favorite, guide, syncplay, goLive, record, orientation
     }
     private var focusedZone: Zone = .buttons
@@ -1352,6 +1354,7 @@ final class NativeApplePlayerViewController: UIViewController {
         case .speed: return "gauge.with.dots.needle.67percent"
         case .chapters: return "list.bullet"
         case .episodes: return "rectangle.stack"
+        case .queue: return "text.line.first.and.arrowtriangle.forward"
         case .subtitles: return "captions.bubble"
         case .audio: return "speaker.wave.2"
         case .cast: return "person.2"
@@ -1415,6 +1418,7 @@ final class NativeApplePlayerViewController: UIViewController {
         case .speed: return "speed"
         case .chapters: return "chapters"
         case .episodes: return "episodes"
+        case .queue: return "queue"
         case .subtitles: return "subtitles"
         case .audio: return "audio"
         case .cast: return "castAndCrew"
@@ -1481,6 +1485,7 @@ final class NativeApplePlayerViewController: UIViewController {
             secondary.append(.speed)
             if chapters.count > 1 { secondary.append(.chapters) }
             if canBrowseEpisodes { secondary.append(.episodes) }
+            if canBrowseQueue { secondary.append(.queue) }
             if !subtitleTracks.isEmpty || canDownloadSubtitles { secondary.append(.subtitles) }
             if audioTracks.count > 1 { secondary.append(.audio) }
             if hasCast { secondary.append(.cast) }
@@ -1588,6 +1593,7 @@ final class NativeApplePlayerViewController: UIViewController {
         isFavorite = (args["isFavorite"] as? Bool) ?? false
         canDownloadSubtitles = (args["canDownloadSubtitles"] as? Bool) ?? false
         canBrowseEpisodes = (args["canBrowseEpisodes"] as? Bool) ?? false
+        canBrowseQueue = (args["canBrowseQueue"] as? Bool) ?? false
         // A push that carries no arrangement leaves the one already in hand
         // alone rather than emptying the row.
         if let osdButtons = args["osdButtons"] as? [String] {
@@ -2561,6 +2567,8 @@ final class NativeApplePlayerViewController: UIViewController {
             presentChapterMenu()
         case .episodes:
             onOpenEpisodes?()
+        case .queue:
+            onOpenQueue?()
         case .subtitles:
             presentSubtitleMenu()
         case .audio:
@@ -2788,6 +2796,7 @@ final class NativeApplePlayerViewController: UIViewController {
         case .speed: return "Playback Speed"
         case .chapters: return "Chapters"
         case .episodes: return "Episodes"
+        case .queue: return "Playback Queue"
         case .subtitles: return "Subtitles"
         case .audio: return "Audio"
         case .cast: return "Cast & Crew"

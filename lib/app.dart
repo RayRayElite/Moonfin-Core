@@ -41,7 +41,10 @@ import 'ui/navigation/app_router.dart';
 import 'ui/navigation/deferred_route_pop.dart';
 import 'ui/navigation/deep_link_navigator.dart';
 import 'ui/navigation/destinations.dart';
+import 'playback/playlist_session_playback.dart';
+import 'playback/playlist_session_sync.dart';
 import 'ui/navigation/home_refresh_bus.dart';
+import 'ui/navigation/playlist_sync_ui.dart';
 import 'ui/theme/app_theme.dart';
 import 'ui/theme/app_theme_controller.dart';
 import 'ui/widgets/app_update_banner.dart';
@@ -1163,11 +1166,28 @@ class _ConnectivityListenerState extends ConsumerState<_ConnectivityListener>
   StreamSubscription<AchievementUnlocks>? _unlockSub;
   StreamSubscription<SeerrNotificationEvent>? _seerrNotificationSub;
   StreamSubscription<MoonbaseRoomSummary>? _partyAlertSub;
+  StreamSubscription<PlaylistTakeoverNotice>? _playlistHeldSub;
+
+  void _attachPlaylistHeld() {
+    final sessions = PlaylistSessionPlayback.built.value;
+    if (sessions == null) return;
+    _playlistHeldSub?.cancel();
+    _playlistHeldSub = watchPlaylistHeld(
+      () => appRouter.routerDelegate.navigatorKey.currentState,
+      playlistSyncOf(sessions),
+      () {
+        final context = appRouter.routerDelegate.navigatorKey.currentContext;
+        return context == null ? null : AppLocalizations.of(context);
+      },
+    );
+  }
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    PlaylistSessionPlayback.built.addListener(_attachPlaylistHeld);
+    _attachPlaylistHeld();
     if (GetIt.instance.isRegistered<WatchPartyRoomsService>()) {
       _partyAlertSub = GetIt.instance<WatchPartyRoomsService>().alerts.listen(
         _handlePartyAlert,
@@ -1219,6 +1239,8 @@ class _ConnectivityListenerState extends ConsumerState<_ConnectivityListener>
     _unlockSub?.cancel();
     _seerrNotificationSub?.cancel();
     _partyAlertSub?.cancel();
+    PlaylistSessionPlayback.built.removeListener(_attachPlaylistHeld);
+    _playlistHeldSub?.cancel();
     if (GetIt.instance.isRegistered<ServerMessagesService>()) {
       GetIt.instance<ServerMessagesService>().removeListener(
         _handleServerMessagesChanged,

@@ -189,6 +189,44 @@ void main() {
     );
   }
 
+  for (final size in [const Size(839, 1000), const Size(1400, 850)]) {
+    testWidgets('playlist keeps lazy rows at $size', (tester) async {
+      PlatformDetection.setInterfaceLayout(
+        size.width < size.height ? InterfaceLayout.phone : InterfaceLayout.desktop,
+      );
+      await tester.binding.setSurfaceSize(size);
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      when(() => vm.item).thenReturn(AggregatedItem(
+        id: 'playlist-1',
+        serverId: 'server-1',
+        rawData: const {'Name': 'Playlist fixture', 'Type': 'Playlist'},
+      ));
+      when(() => vm.tracks).thenReturn(List.generate(98, (index) {
+        return AggregatedItem(
+          id: 'movie-${index ~/ 2}',
+          serverId: 'server-1',
+          rawData: {
+            'Name': 'Playlist entry $index',
+            'Type': 'Movie',
+            'PlaylistItemId': 'entry-$index',
+          },
+        );
+      }));
+
+      await tester.pumpWidget(buildTestWidget());
+      await tester.pumpAndSettle();
+      final section = tester.state<PlaylistTrackSliverState>(
+        find.byType(PlaylistTrackSliver),
+      );
+      expect(section.focusFirst(), isTrue);
+      await tester.pumpAndSettle();
+      final rows = find.byType(TrackTile);
+      expect(rows.evaluate().length, inInclusiveRange(2, 32));
+      expect(tester.getSize(rows.first).width, lessThanOrEqualTo(800));
+
+    });
+  }
+
   Future<void> openCollection(WidgetTester tester) async {
     when(() => vm.item).thenReturn(
       AggregatedItem(

@@ -3358,6 +3358,7 @@ String homeSectionTypeLabel(HomeSectionType type, AppLocalizations l10n) =>
       HomeSectionType.resume => l10n.continueWatching,
       HomeSectionType.resumeAudio => l10n.resumeAudio,
       HomeSectionType.resumeBook => l10n.resumeBooks,
+      HomeSectionType.continuePlaylists => l10n.continuePlaylists,
       HomeSectionType.activeRecordings => l10n.activeRecordings,
       HomeSectionType.nextUp => l10n.nextUp,
       HomeSectionType.playlists => l10n.playlists,

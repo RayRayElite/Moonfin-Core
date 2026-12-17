@@ -5,6 +5,9 @@ import 'aggregated_item.dart';
 enum HomeRowType {
   resume,
   resumeAudio,
+
+  /// Saved playlist sessions; drawn from local checkpoints, not the server.
+  continuePlaylists,
   nextUp,
   latestMedia,
   recentlyReleased,

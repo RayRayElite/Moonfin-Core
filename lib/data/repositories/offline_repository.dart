@@ -57,6 +57,24 @@ class OfflineRepository {
     ));
   }
 
+  /// A missing file probe belongs to the exact completed download it read.
+  Future<void> markDownloadFileMissing(DownloadedItem item) async {
+    final path = item.localFilePath;
+    if (path == null) return;
+    final completedAt = item.downloadedAt;
+    await (_db.update(_db.downloadedItems)
+          ..where((t) => t.itemId.equals(item.itemId) &
+              t.serverId.equals(item.serverId) & t.localFilePath.equals(path) &
+              t.downloadStatus.equals(2) &
+              (completedAt == null
+                  ? t.downloadedAt.isNull()
+                  : t.downloadedAt.equals(completedAt))))
+        .write(const DownloadedItemsCompanion(
+      downloadStatus: Value(3),
+      errorMessage: Value('File not found'),
+    ));
+  }
+
   Future<void> setLocalFilePath(String itemId, String path, {int? fileSize}) async {
     await (_db.update(_db.downloadedItems)
           ..where((t) => t.itemId.equals(itemId)))

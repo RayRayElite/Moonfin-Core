@@ -3,6 +3,7 @@ import 'dart:math' as math;
 import 'dart:ui';
 
 import '../../widgets/offline_aware_image.dart';
+import '../../widgets/playlist_grid_cell.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart' show ScrollCacheExtent;
@@ -23,6 +24,8 @@ import '../../../preference/preference_constants.dart';
 import '../../../preference/user_preferences.dart';
 import '../../../ui/mixins/focus_state_mixin.dart';
 import '../../../util/accent_folding.dart';
+import '../../../util/artwork_changes.dart';
+import '../../../util/playlist_artwork.dart';
 import '../../../util/original_title.dart';
 import '../../../util/artwork_request_size.dart';
 import '../home/home_row_prefetch.dart';
@@ -32,6 +35,7 @@ import '../../../util/focus/grid_section_target.dart';
 import '../../../util/platform_detection.dart';
 import '../../../util/wheel_scroll_controller.dart';
 import '../../navigation/destinations.dart';
+import '../../navigation/continue_playlists.dart';
 import '../../navigation/route_lifecycle_observer.dart';
 import '../../widgets/alphabet_scrub_rail.dart';
 import '../../widgets/bottom_nav/bottom_navbar.dart';
@@ -92,8 +96,15 @@ typedef GridGeometry = ({
 });
 
 /// Leading edge of the line holding [index], in the scroll view's own
-/// coordinates.
-double gridLineStart(GridGeometry geometry, int index) =>
+/// coordinates. [leadingExtent] is whatever scrolls ahead of the grid in the
+/// same view (the Continue Playlists section), which pushes every line down
+/// without changing the headroom the grid keeps above its first line.
+double gridLineStart(
+  GridGeometry geometry,
+  int index, {
+  double leadingExtent = 0,
+}) =>
+    leadingExtent +
     geometry.leadingPad +
     (index ~/ geometry.perLine) *
         (geometry.lineExtent + geometry.lineSpacing);
@@ -224,12 +235,17 @@ class _LibraryBrowseScreenState extends State<LibraryBrowseScreen>
       _backdropUrl = _backgroundService.currentUrl;
     }
     _prefs.addListener(_onChanged);
+    artworkChanges.addListener(_onArtworkChanged);
     InlineBackInterceptor.push(_backToAlphabet);
   }
 
   ModalRoute<dynamic>? _observedRoute;
 
   final _allLetterFocusNode = FocusNode(debugLabel: 'alpha_all_letter');
+  final _continuePlaylistsKey = GlobalKey<ContinuePlaylistsSectionState>();
+  final _continuePlaylistsFocusNode = FocusNode(
+    debugLabel: 'library_continue_playlists',
+  );
   final _gridAreaFocusNode = FocusNode(
     debugLabel: 'library_grid_area',
     canRequestFocus: false,
@@ -274,11 +290,13 @@ class _LibraryBrowseScreenState extends State<LibraryBrowseScreen>
     InlineBackInterceptor.remove(_backToAlphabet);
     _allLetterFocusNode.dispose();
     _gridAreaFocusNode.dispose();
+    _continuePlaylistsFocusNode.dispose();
     _backdropDebounce?.cancel();
     _backgroundSub?.cancel();
     _scrollController.dispose();
     _vm.removeListener(_onChanged);
     _prefs.removeListener(_onChanged);
+    artworkChanges.removeListener(_onArtworkChanged);
     _vm.dispose();
     disposeGridFocusNodes();
     super.dispose();
@@ -306,7 +324,15 @@ class _LibraryBrowseScreenState extends State<LibraryBrowseScreen>
 
   LibraryBrowseState? _lastState;
 
+  /// A card whose server artwork was just changed reads its new image.
+  void _onArtworkChanged() {
+    final changed = artworkChanges.value?.itemIds;
+    if (!mounted || changed == null) return;
+    unawaited(_vm.refreshArtwork(changed));
+  }
+
   void _onChanged() {
+    _playlistAspects = null;
     // A new sort or filter starts over at the top. The grid stayed up through
     // the reload, so its scroll and remembered card belong to the old list.
     if (_lastState == LibraryBrowseState.loading &&
@@ -405,12 +431,50 @@ class _LibraryBrowseScreenState extends State<LibraryBrowseScreen>
   /// a second copy of the sums.
   GridGeometry? _gridGeometry;
 
+  /// Whether Continue Playlists is the first sliver of the grid's own scroll
+  /// view. It scrolls away with the playlists instead of holding a band of the
+  /// screen, which matters on a television. The horizontal grid and the
+  /// states that show no grid keep it above their content.
+  bool get _sessionsScrollWithGrid =>
+      _vm.isPlaylistBrowse &&
+      (_vm.state == LibraryBrowseState.loading ||
+          _vm.state == LibraryBrowseState.ready) &&
+      _vm.items.isNotEmpty &&
+      _vm.scrollDirection != LibraryScrollDirection.horizontal;
+
+  /// Height the section currently takes at the top of the scroll view, zero
+  /// when it is hidden, empty or not part of the scroll view.
+  double get _sessionsExtent {
+    if (!_sessionsScrollWithGrid) return 0;
+    final box = _continuePlaylistsKey.currentContext?.findRenderObject();
+    return box is RenderBox && box.hasSize ? box.size.height : 0;
+  }
+
+  Widget _buildContinuePlaylists() => ContinuePlaylistsSection(
+    key: _continuePlaylistsKey,
+    focusNode: _continuePlaylistsFocusNode,
+    horizontalPadding: _isCompact(context) ? 16.0 : _horizontalPadding,
+    focusColor: Color(_prefs.get(UserPreferences.focusColor).colorValue),
+    cardWidth: _isCompact(context) ? 120 : 150,
+    onUp: _focusAboveSessions,
+    onDown: _focusDockedGrid,
+  );
+
+  /// The section as the first sliver, or nothing for any other page.
+  List<Widget> _leadingSessionsSliver() => _sessionsScrollWithGrid
+      ? [SliverToBoxAdapter(child: _buildContinuePlaylists())]
+      : const [];
+
   void _scrollToGridRow(int index) {
     if (!mounted || !_scrollController.hasClients) return;
     final geometry = _gridGeometry;
     if (geometry == null) return;
 
-    final rowTop = gridLineStart(geometry, index);
+    final rowTop = gridLineStart(
+      geometry,
+      index,
+      leadingExtent: _sessionsExtent,
+    );
     final rowBottom = rowTop + geometry.lineExtent;
     final position = _scrollController.position;
     final viewportH = position.viewportDimension;
@@ -471,7 +535,14 @@ class _LibraryBrowseScreenState extends State<LibraryBrowseScreen>
       } else {
         final geometry = _gridGeometry;
         if (geometry == null) return;
-        targetOffset = gridLineStart(geometry, targetIndex);
+        // The first line stays at the very top so the section above it shows.
+        targetOffset = targetIndex < geometry.perLine
+            ? 0.0
+            : gridLineStart(
+                geometry,
+                targetIndex,
+                leadingExtent: _sessionsExtent,
+              );
       }
 
       // Slivers report maxScrollExtent lazily as children are laid out, so a
@@ -600,9 +671,48 @@ class _LibraryBrowseScreenState extends State<LibraryBrowseScreen>
     return null;
   }
 
+  /// Each listed playlist's artwork shape, worked out once per change.
+  Map<String, double>? _playlistAspects;
+  List<AggregatedItem>? _playlistAspectsFor;
+
+  double _playlistAspect(AggregatedItem item) {
+    if (!identical(_playlistAspectsFor, _vm.items)) _playlistAspects = null;
+    final aspects = _playlistAspects ??= {
+      for (final listed in _vm.items)
+        if (listed.type == 'Playlist')
+          listed.id: playlistArtworkAspectOf(_prefs, listed) ?? 1.0,
+    };
+    _playlistAspectsFor = _vm.items;
+    return aspects[item.id] ??
+        playlistArtworkAspectOf(_prefs, item) ??
+        1.0;
+  }
+
+  /// The playlist library's cell shape: the library-wide format, so pages
+  /// loading later and one playlist's own choice never change the columns.
+  double _playlistGridAspect() =>
+      _prefs.get(UserPreferences.playlistArtworkFormat).aspectRatio;
+
+  /// Fits a playlist whose own shape differs from the grid's into its cell,
+  /// keeping every title in a row on one line.
+  Widget _fitToPlaylistCell(AggregatedItem item, Widget card) {
+    if (!_vm.isPlaylistBrowse || item.type != 'Playlist') return card;
+    return PlaylistGridCell(
+      aspectRatio: _playlistAspect(item),
+      cellAspectRatio: _playlistGridAspect(),
+      child: card,
+    );
+  }
+
   double _cardWidth() {
     final desktopScale = _desktopUiScaleFactor();
-    if (_vm.isMusicBrowse || _vm.isPlaylistBrowse) {
+    if (_vm.isPlaylistBrowse) {
+      // Square cards keep their accepted size; portrait ones keep its height.
+      return _vm.posterSize.portraitHeight.toDouble() *
+          _playlistGridAspect() *
+          desktopScale;
+    }
+    if (_vm.isMusicBrowse) {
       return _vm.posterSize.portraitHeight.toDouble() * desktopScale;
     }
     final posterSize = _vm.posterSize;
@@ -623,7 +733,8 @@ class _LibraryBrowseScreenState extends State<LibraryBrowseScreen>
   }
 
   double _gridBaseAspectRatio() {
-    if (_vm.isMusicBrowse || _vm.isPlaylistBrowse) return 1.0;
+    if (_vm.isPlaylistBrowse) return _playlistGridAspect();
+    if (_vm.isMusicBrowse) return 1.0;
     if (_vm.isFilterBrowse) return _selectedImageAspectRatio();
     if (_vm.imageType != ImageType.poster &&
         _vm.items.isNotEmpty &&
@@ -638,6 +749,9 @@ class _LibraryBrowseScreenState extends State<LibraryBrowseScreen>
   }
 
   double _itemAspectRatio(AggregatedItem item) {
+    if (item.type == 'Playlist' && _vm.isPlaylistBrowse) {
+      return _playlistAspect(item);
+    }
     if (_vm.isMusicBrowse || _vm.isPlaylistBrowse) return 1.0;
     if (_vm.isFilterBrowse) return _selectedImageAspectRatio();
     if (_vm.isNavigableFolder(item) && _vm.imageType != ImageType.poster) {
@@ -1131,7 +1245,7 @@ class _LibraryBrowseScreenState extends State<LibraryBrowseScreen>
     final buttonBottom = _usesDockedBar
         ? _dockedBarInset(context) + 12
         : 24 + padding.bottom;
-    return Stack(
+    final grid = Stack(
       clipBehavior: Clip.none,
       children: [
         Positioned.fill(
@@ -1151,6 +1265,16 @@ class _LibraryBrowseScreenState extends State<LibraryBrowseScreen>
               onLetter: (letter) => _jumpToLetter(letter, scrubbing: true),
             ),
           ),
+      ],
+    );
+    if (!_vm.isPlaylistBrowse || _sessionsScrollWithGrid) return grid;
+    // Sessions to pick up again sit above the playlists themselves. Where the
+    // grid does not scroll vertically they stay above it, fixed.
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        _buildContinuePlaylists(),
+        Expanded(child: grid),
       ],
     );
   }
@@ -1583,7 +1707,15 @@ class _LibraryBrowseScreenState extends State<LibraryBrowseScreen>
             : 0.0;
         final baseRowSpacing = 16.0;
         final rowSpacing = baseRowSpacing + upwardGrowth;
-        final baseTopPadding = 18.0;
+        // The focus ring and, in a theme that has one, its glow paint above
+        // the card's own growth, and the scroll view clips at its top edge.
+        // Neon Pulse draws its own focus effect (suppressFocusGlow), so only
+        // the ring needs room there.
+        final baseTopPadding = cardFocusExpansion && !isMobile
+            ? MediaCard.gridTopClearance(
+                glow: ThemeRegistry.active.id != ThemeRegistry.neonPulseId,
+              )
+            : 18.0;
         final topPadding = baseTopPadding + upwardGrowth;
         _gridGeometry = (
           perLine: crossAxisCount,
@@ -1615,7 +1747,7 @@ class _LibraryBrowseScreenState extends State<LibraryBrowseScreen>
           final sectionLengths = [
             for (final entry in groupEntries) entry.value.length,
           ];
-          final slivers = <Widget>[];
+          final slivers = <Widget>[..._leadingSessionsSliver()];
 
           for (var s = 0; s < groupEntries.length; s++) {
             final categoryKey = groupEntries[s].key;
@@ -1739,6 +1871,7 @@ class _LibraryBrowseScreenState extends State<LibraryBrowseScreen>
             spacing: rowSpacing,
           ),
           slivers: [
+            ..._leadingSessionsSliver(),
             SliverPadding(
               padding: EdgeInsets.fromLTRB(
                 gridPadding,
@@ -1806,6 +1939,25 @@ class _LibraryBrowseScreenState extends State<LibraryBrowseScreen>
   /// top row, and the header button covers a page that shows no bar. Nothing
   /// sits above the grid in Docked, so the panel takes it there.
   void _focusAboveGrid() {
+    if (_continuePlaylistsKey.currentState?.hasEntries ?? false) {
+      _continuePlaylistsFocusNode.requestFocus();
+      // Inside the grid's scroll view the section may have scrolled away.
+      if (_sessionsScrollWithGrid && _scrollController.hasClients) {
+        unawaited(
+          _scrollController.animateTo(
+            0,
+            duration: const Duration(milliseconds: 160),
+            curve: Curves.easeOutCubic,
+          ),
+        );
+      }
+    } else {
+      _focusAboveSessions();
+    }
+  }
+
+  /// What sits above the grid, or above Continue Playlists when it shows.
+  void _focusAboveSessions() {
     if (_usesDockedPanel) {
       _focusDockedPanel();
     } else if (_alphabetBarShown) {
@@ -1862,6 +2014,7 @@ class _LibraryBrowseScreenState extends State<LibraryBrowseScreen>
         imageUrl: _imageUrl(item, cellWidth: cellWidth),
         width: double.infinity,
         aspectRatio: itemAspectRatio,
+        fitImage: item.type == 'Playlist' && _vm.isPlaylistBrowse,
         isBanner: _vm.imageType == ImageType.banner,
         focusColor: focusColor,
         focusNode: getGridItemFocusNode(index),
@@ -1955,7 +2108,10 @@ class _LibraryBrowseScreenState extends State<LibraryBrowseScreen>
       );
     }
 
-    return isGrouped ? Builder(builder: card) : card(null);
+    return _fitToPlaylistCell(
+      item,
+      isGrouped ? Builder(builder: card) : card(null),
+    );
   }
 
   Widget _buildGroupedHorizontalRows(
@@ -2125,7 +2281,9 @@ class _LibraryBrowseScreenState extends State<LibraryBrowseScreen>
                       // what tells the sliver where the list ends.
                       if (index >= items.length) return null;
                       final item = items[index];
-                      return MediaCard(
+                      return _fitToPlaylistCell(
+                        item,
+                        MediaCard(
                         posterBadgeItemId: item.id,
                         recordingItemId: item.id,
                         imageOverlays: mergedServerCountOverlays(context, item),
@@ -2139,6 +2297,8 @@ class _LibraryBrowseScreenState extends State<LibraryBrowseScreen>
                         imageUrl: _imageUrl(item, cellWidth: actualCellWidth),
                         width: double.infinity,
                         aspectRatio: _itemAspectRatio(item),
+                        fitImage:
+                            item.type == 'Playlist' && _vm.isPlaylistBrowse,
                         focusColor: focusColor,
                         focusNode: getGridItemFocusNode(index),
                         cardFocusExpansion: cardFocusExpansion,
@@ -2184,6 +2344,7 @@ class _LibraryBrowseScreenState extends State<LibraryBrowseScreen>
                           onChanged: () => setState(() {}),
                         ),
                         onTap: () => _onItemTap(item),
+                      ),
                       );
                     },
                     childCount: items.length,

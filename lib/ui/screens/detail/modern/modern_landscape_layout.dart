@@ -16,6 +16,7 @@ class ModernLandscapeLayout extends StatelessWidget {
   final Widget? upNext;
   final Widget? tabBar;
   final Widget tabContent;
+  final Widget? tabSliver;
   final double topInset;
   final ScrollController? scrollController;
   final Widget? aboveHero;
@@ -27,6 +28,7 @@ class ModernLandscapeLayout extends StatelessWidget {
     required this.hero,
     required this.tabBar,
     required this.tabContent,
+    this.tabSliver,
     required this.topInset,
     this.upNext,
     this.scrollController,
@@ -57,76 +59,89 @@ class ModernLandscapeLayout extends StatelessWidget {
     final hasLeftSidebar = GetIt.instance<UserPreferences>().get(UserPreferences.navbarPosition) == NavbarPosition.left;
     final leftPadding = hasLeftSidebar ? 120.0 : 40.0;
 
+    final header = Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Padding(
+                    padding: EdgeInsets.fromLTRB(
+                      leftPadding,
+                      10 / scale,
+                      40,
+                      0,
+                    ),
+                    child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        SizedBox(
+                          width: heroWidth,
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              ?aboveHero,
+                              if (aboveHero != null) const SizedBox(height: 10),
+                              hero,
+                            ],
+                          ),
+                        ),
+                        if (upNext != null)
+                          Expanded(
+                            child: Align(
+                              alignment: isBoxSet ? Alignment.topRight : Alignment.topCenter,
+                              child: Padding(
+                                padding: EdgeInsets.only(
+                                  top: isBoxSet
+                                      ? 24.0 / scale
+                                      : (aboveHero != null ? 48.0 / scale : 0.0),
+                                ),
+                                child: ConstrainedBox(
+                                  constraints:
+                                      const BoxConstraints(maxWidth: 310),
+                                  child: upNext,
+                                ),
+                              ),
+                            ),
+                          ),
+                      ],
+                    ),
+                  ),
+                  if (tabBar != null)
+                    Padding(
+                      padding: EdgeInsets.fromLTRB(leftPadding, 16 / scale, 40, 8 / scale),
+                      child: tabBar,
+                    ),
+                  if (tabSliver == null) Padding(
+                    padding: EdgeInsets.fromLTRB(
+                      leftPadding,
+                      0,
+                      40,
+                      40.0 / scale,
+                    ),
+                    child: tabContent,
+                  ),
+                ],
+    );
+    final top = (hasUpNext ? topInset - 24 : topInset - 12) / scale;
+    final bottom = bottomContentInset(context);
+    final physics = PlatformDetection.isTV ? const NeverScrollableScrollPhysics() : const ScrollPhysics();
     return Stack(
       fit: StackFit.expand,
       children: [
         backdrop,
         SafeArea(
           bottom: false,
-          child: SingleChildScrollView(
+          child: tabSliver != null ? CustomScrollView(
             controller: scrollController,
-            physics: PlatformDetection.isTV ? const NeverScrollableScrollPhysics() : const ScrollPhysics(),
-            padding: EdgeInsets.only(
-              top: (hasUpNext ? topInset - 24 : topInset - 12) / scale,
-              bottom: bottomContentInset(context),
-            ),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Padding(
-                  padding: EdgeInsets.fromLTRB(leftPadding, 10 / scale, 40, 0),
-                  child: Row(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      SizedBox(
-                        width: heroWidth,
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            ?aboveHero,
-                            if (aboveHero != null) const SizedBox(height: 10),
-                            hero,
-                          ],
-                        ),
-                      ),
-                      if (upNext != null)
-                        Expanded(
-                          child: Align(
-                            alignment: isBoxSet ? Alignment.topRight : Alignment.topCenter,
-                            child: Padding(
-                              padding: EdgeInsets.only(
-                                top: isBoxSet
-                                    ? 24.0 / scale
-                                    : (aboveHero != null ? 48.0 / scale : 0.0),
-                              ),
-                              child: ConstrainedBox(
-                                constraints:
-                                    const BoxConstraints(maxWidth: 310),
-                                child: upNext,
-                              ),
-                            ),
-                          ),
-                        ),
-                    ],
-                  ),
-                ),
-                if (tabBar != null)
-                  Padding(
-                    padding: EdgeInsets.fromLTRB(leftPadding, 16 / scale, 40, 8 / scale),
-                    child: tabBar,
-                  ),
-                Padding(
-                  padding: EdgeInsets.fromLTRB(
-                    leftPadding,
-                    0,
-                    40,
-                    40.0 / scale,
-                  ),
-                  child: tabContent,
-                ),
-              ],
-            ),
+            physics: physics,
+            slivers: [
+              SliverPadding(padding: EdgeInsets.only(top: top), sliver: SliverToBoxAdapter(child: header)),
+              SliverPadding(padding: EdgeInsets.fromLTRB(leftPadding, 0, 40, 40 / scale + bottom), sliver: tabSliver),
+            ],
+          ) : SingleChildScrollView(
+            controller: scrollController,
+            physics: physics,
+            padding: EdgeInsets.only(top: top, bottom: bottom),
+            child: header,
           ),
         ),
       ],

@@ -168,6 +168,16 @@ Future<MoonbaseEndpoint?> _plexEndpoint({
   return null;
 }
 
+/// Tie playlist sync to the chosen endpoint. A change requires explicit
+/// opt-in before previously saved progress can be sent there.
+String moonbaseOriginOf(MediaServerClient client) {
+  final pref = plexMoonbasePreference(client);
+  final typed = pref != null && GetIt.instance.isRegistered<UserPreferences>()
+      ? _normalizeUrl(GetIt.instance<UserPreferences>().get(pref))
+      : '';
+  return typed.isEmpty ? 'default' : typed;
+}
+
 /// The Moonbase address the user set for [client]'s Plex server, or null on
 /// other servers and before the app has a client factory.
 Preference<String>? plexMoonbasePreference(MediaServerClient client) {

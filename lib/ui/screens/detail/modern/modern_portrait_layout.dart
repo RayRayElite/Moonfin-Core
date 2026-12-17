@@ -13,6 +13,7 @@ class ModernPortraitLayout extends StatelessWidget {
   final Widget? upNext;
   final Widget? tabBar;
   final Widget tabContent;
+  final Widget? tabSliver;
   final double topInset;
   final ScrollController? scrollController;
 
@@ -22,6 +23,7 @@ class ModernPortraitLayout extends StatelessWidget {
     required this.hero,
     required this.tabBar,
     required this.tabContent,
+    this.tabSliver,
     required this.topInset,
     this.upNext,
     this.scrollController,
@@ -30,42 +32,39 @@ class ModernPortraitLayout extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final size = MediaQuery.sizeOf(context);
+    final header = Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        SizedBox(height: detailPortraitBackdropGap(size, topInset)),
+        Padding(padding: const EdgeInsets.symmetric(horizontal: 20), child: hero),
+        if (upNext != null)
+          Padding(padding: const EdgeInsets.fromLTRB(20, 16, 20, 0), child: upNext!),
+        const SizedBox(height: 24),
+        if (tabBar != null) ...[
+          Padding(padding: const EdgeInsets.symmetric(horizontal: 20), child: tabBar),
+          const SizedBox(height: 12),
+        ],
+        if (tabSliver == null)
+          Padding(padding: const EdgeInsets.fromLTRB(20, 0, 20, 24), child: tabContent),
+      ],
+    );
+    final bottom = bottomContentInset(context);
     return Stack(
       fit: StackFit.expand,
       children: [
         backdrop,
         SafeArea(
           bottom: false,
-          child: SingleChildScrollView(
+          child: tabSliver != null ? CustomScrollView(
             controller: scrollController,
-            padding: EdgeInsets.only(bottom: bottomContentInset(context)),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                SizedBox(height: detailPortraitBackdropGap(size, topInset)),
-                Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 20),
-                  child: hero,
-                ),
-                if (upNext != null)
-                  Padding(
-                    padding: const EdgeInsets.fromLTRB(20, 16, 20, 0),
-                    child: upNext!,
-                  ),
-                const SizedBox(height: 24),
-                if (tabBar != null) ...[
-                  Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 20),
-                    child: tabBar,
-                  ),
-                  const SizedBox(height: 12),
-                ],
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(20, 0, 20, 24),
-                  child: tabContent,
-                ),
-              ],
-            ),
+            slivers: [
+              SliverToBoxAdapter(child: header),
+              SliverPadding(padding: EdgeInsets.fromLTRB(20, 0, 20, 24 + bottom), sliver: tabSliver),
+            ],
+          ) : SingleChildScrollView(
+            controller: scrollController,
+            padding: EdgeInsets.only(bottom: bottom),
+            child: header,
           ),
         ),
       ],

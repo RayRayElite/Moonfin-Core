@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
+import 'package:playback_core/playback_core.dart';
 import 'package:moonfin_design/moonfin_design.dart';
 
+import '../../../data/models/aggregated_item.dart';
 import '../../../data/models/trickplay_preview_layout.dart';
 import '../../../l10n/app_localizations.dart';
 import '../../../preference/button_layout.dart';
@@ -20,6 +22,7 @@ enum OsdButton {
   speed('speed'),
   chapters('chapters'),
   episodes('episodes'),
+  queue('queue'),
   subtitles('subtitles'),
   audio('audio'),
   castAndCrew('castAndCrew'),
@@ -62,6 +65,7 @@ enum OsdButton {
     OsdButton.speed => Icons.speed_rounded,
     OsdButton.chapters => Icons.bookmark_outline_rounded,
     OsdButton.episodes => Icons.video_library_outlined,
+    OsdButton.queue => Icons.playlist_play_rounded,
     OsdButton.subtitles => Icons.subtitles_outlined,
     OsdButton.audio => Icons.audiotrack_outlined,
     OsdButton.castAndCrew => Icons.people_outline_rounded,
@@ -83,6 +87,7 @@ enum OsdButton {
     OsdButton.speed => l10n.playerTooltipPlaybackSpeed,
     OsdButton.chapters => l10n.chapters,
     OsdButton.episodes => l10n.episodes,
+    OsdButton.queue => l10n.playerQueue,
     OsdButton.subtitles => l10n.subtitles,
     OsdButton.audio => l10n.audio,
     OsdButton.castAndCrew => l10n.castAndCrew,
@@ -114,6 +119,20 @@ List<String> visibleOsdButtonIds(UserPreferences prefs) {
       if (button.isOffered && !hidden.contains(button.id)) button.id,
   ];
 }
+
+/// Live Flutter-video eligibility, independent of server type or membership.
+/// Visibility does not grant transport ownership; coordinated viewers may read
+/// the queue while navigation remains disabled by the player/manager.
+bool isQueueButtonVisible(UserPreferences prefs, QueueService queue, {bool offline = false}) =>
+    OsdButton.queue.isOffered &&
+    !osdButtonLayout.hidden(prefs).contains(OsdButton.queue.id) &&
+    !offline && queue.currentItem != null && queue.currentItem is! String &&
+    (prefs.get(UserPreferences.playerQueueScope) == PlayerQueueScope.always ||
+        queue.source?.kind == QueueSourceKind.playlist ||
+        queue.items.any((item) {
+          final data = item is AggregatedItem ? item.rawData : item;
+          return data is Map && data['PlaylistItemId'] != null;
+        }));
 
 final osdButtonLayout = ButtonLayout(
   hiddenTv: UserPreferences.hiddenOsdButtonsTv,

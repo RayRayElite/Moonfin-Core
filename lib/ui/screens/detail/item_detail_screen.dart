@@ -1,6 +1,10 @@
 import 'dart:async';
 import 'dart:ui';
 
+import '../../../playback/queue_source.dart';
+import '../../../playback/playlist_queue_origin.dart';
+import '../../../playback/playlist_session_playback.dart';
+
 import '../../theme/focus_foreground.dart';
 import '../../widgets/bounded_network_image.dart';
 import '../../widgets/offline_aware_image.dart';
@@ -14,6 +18,8 @@ import 'detail_admin_actions.dart';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart'
+    show RenderAbstractViewport, RenderSliver, ScrollCacheExtent;
 import 'package:flutter/services.dart';
 import 'package:get_it/get_it.dart';
 import 'package:go_router/go_router.dart';
@@ -22,6 +28,7 @@ import 'package:playback_core/playback_core.dart';
 import 'package:server_core/server_core.dart';
 
 import '../../../data/models/aggregated_item.dart';
+import '../../../data/offline/connectivity_aware_media_server_client.dart';
 import '../../../data/repositories/item_mutation_repository.dart';
 import '../../../data/repositories/mdblist_repository.dart';
 import '../../../data/repositories/tmdb_repository.dart';
@@ -46,6 +53,7 @@ import '../../navigation/route_lifecycle_observer.dart';
 import '../../navigation/home_refresh_bus.dart';
 import '../../navigation/app_router.dart';
 import '../../navigation/playback_launcher.dart';
+import '../../navigation/saved_playlist_playback.dart';
 import 'detail_buttons.dart';
 import '../../../data/models/upcoming_episode_info.dart';
 import '../../../preference/detail_metadata_layout.dart';
@@ -73,6 +81,9 @@ import '../../widgets/quick_return_wrapper.dart';
 import '../../widgets/detail_reviews.dart';
 import '../../widgets/trailer_picker.dart';
 import '../../widgets/progress_snack_bar.dart';
+import '../../../util/artwork_changes.dart';
+import '../../../util/playlist_artwork.dart';
+import '../../../util/playlist_duration.dart';
 import '../../../util/remote_subtitle_labels.dart';
 import '../../../util/subtitle_appearance_schedule.dart';
 import '../../../preference/preference_constants.dart';
@@ -109,6 +120,7 @@ import '../../widgets/seerr/seerr_streaming_row.dart';
 import '../../widgets/seerr/seerr_status_dot.dart';
 import '../../widgets/seerr/seerr_status_pill.dart';
 import '../../widgets/change_artwork_dialog.dart';
+import '../../widgets/playlist_artwork_format_dialog.dart';
 import '../../widgets/navigation_layout.dart';
 import '../../widgets/bottom_nav/bottom_navbar.dart';
 import '../../widgets/horizontal_scroll_section.dart';
@@ -1205,6 +1217,7 @@ class _DetailContentState extends State<_DetailContent> {
     debugLabel: 'albumPlayButton',
   );
   final Map<String, FocusNode> _trackFocusNodes = <String, FocusNode>{};
+  final _playlistRows = GlobalKey<PlaylistTrackSliverState>();
   final Map<String, FocusNode> _featureFocusNodes = <String, FocusNode>{};
 
   FocusNode get _albumPlayButtonNode =>
@@ -1601,11 +1614,28 @@ class _DetailContentState extends State<_DetailContent> {
       skipTraversal: true,
     );
     widget.prefs.addListener(_onPrefsChanged);
+    artworkChanges.addListener(_onArtworkChanged);
     _loadSeerrAppearances();
   }
 
   void _onPrefsChanged() {
     if (mounted) setState(() {});
+  }
+
+  /// This page's item had its server artwork changed: read its new image
+  /// tags once the server has caught up. The page's own Change Artwork
+  /// reloads it straight away, so the first announcement is left to that.
+  void _onArtworkChanged() {
+    final change = artworkChanges.value;
+    final id = viewModel.item?.id;
+    if (!mounted ||
+        change == null ||
+        !change.followUp ||
+        id == null ||
+        !change.itemIds.contains(id)) {
+      return;
+    }
+    unawaited(viewModel.refreshArtwork());
   }
 
   @override
@@ -1658,6 +1688,7 @@ class _DetailContentState extends State<_DetailContent> {
   @override
   void dispose() {
     widget.prefs.removeListener(_onPrefsChanged);
+    artworkChanges.removeListener(_onArtworkChanged);
     _scrollController.dispose();
     _contentFocusNode.dispose();
     for (final node in _sectionFocusNodes.values) {
@@ -1910,7 +1941,9 @@ class _DetailContentState extends State<_DetailContent> {
             else
               CustomScrollView(
                 controller: _scrollController,
-                cacheExtent: 4000,
+                scrollCacheExtent: item.type == 'Playlist'
+                    ? null
+                    : const ScrollCacheExtent.pixels(4000),
                 slivers: [
                   if (item.type != 'Person' &&
                       item.type != 'MusicArtist' &&
@@ -1956,7 +1989,15 @@ class _DetailContentState extends State<_DetailContent> {
                             (bottomContentInset(context) + 48.0) *
                                 _desktopUiScale(),
                           ),
-                    sliver: isAlbumOrPlaylist
+                    sliver: item.type == 'Playlist'
+                        ? SliverMainAxisGroup(slivers: [
+                            for (final section in _buildContentForType(context, item))
+                              if (section is DetailTrackList && section.canUsePlaylistSliver)
+                                PlaylistTrackSliver(key: _playlistRows, list: section)
+                              else
+                                SliverToBoxAdapter(child: section),
+                          ])
+                        : isAlbumOrPlaylist
                         ? SliverToBoxAdapter(
                             child: Column(
                               crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -3439,6 +3480,7 @@ class _DetailContentState extends State<_DetailContent> {
     final l10n = AppLocalizations.of(context);
     final isAudiobook = _isAudiobookCollectionItem(item);
     final isPlaylist = item.type == 'Playlist';
+    final artworkTarget = isPlaylist ? playlistArtworkTargetOf(item) : null;
     final canManagePlaylistTracks =
         isPlaylist && viewModel.canManagePlaylistTracks;
     final canDeleteItem = item.canDelete;
@@ -3453,9 +3495,8 @@ class _DetailContentState extends State<_DetailContent> {
             .toList()
         : const <String>[];
 
-    final displayedTracks = isPlaylist
-        ? sortAndFilterPlaylistTracks(
-            tracks: viewModel.tracks,
+    final playlistView = isPlaylist
+        ? playlistTrackView(
             sortBy: _playlistSortBy,
             sortDirection: _playlistSortDirection,
             playedFilter: _playlistPlayedFilter,
@@ -3463,7 +3504,8 @@ class _DetailContentState extends State<_DetailContent> {
             mediaTypeFilter: _playlistMediaTypeFilter,
             randomSeed: _playlistRandomSeed,
           )
-        : viewModel.tracks;
+        : null;
+    final displayedTracks = playlistView?.call(viewModel.tracks) ?? viewModel.tracks;
 
     final canDownloadAll =
         userCanDownload() &&
@@ -3486,6 +3528,8 @@ class _DetailContentState extends State<_DetailContent> {
         item: item,
         imageApi: viewModel.imageApi,
         isAudiobook: isAudiobook,
+        runtime: viewModel.playlistRuntime,
+        artworkAspect: playlistArtworkAspectOf(widget.prefs, item) ?? 1,
         onRenameRequested: isPlaylist
             ? () => _showRenamePlaylistDialog(context, item)
             : null,
@@ -3494,6 +3538,8 @@ class _DetailContentState extends State<_DetailContent> {
       _AlbumActions(
         item: item,
         tracks: displayedTracks,
+        playlistView: playlistView,
+        playlistTracksMayBeIncomplete: isPlaylist && viewModel.playlistTracksMayBeIncomplete,
         playFocusNode: _albumPlayButtonNode,
         // Do not steal focus onto the media page when a settings panel is open
         // over the details and rebuilds it (detail style or theme change).
@@ -3505,6 +3551,7 @@ class _DetailContentState extends State<_DetailContent> {
               _playlistSortFocusNode.requestFocus();
               return;
             }
+            if (_playlistRows.currentState?.focusFirst() == true) return;
           }
           if (displayedTracks.isNotEmpty) {
             final first = displayedTracks.first;
@@ -3533,6 +3580,13 @@ class _DetailContentState extends State<_DetailContent> {
         onDeletePlaylist: canDeleteItem
             ? () => _confirmDeleteServerItem(context, item)
             : null,
+        onArtworkFormat: artworkTarget == null
+            ? null
+            : () => showPlaylistArtworkFormatDialog(
+                context,
+                target: artworkTarget,
+                title: item.name,
+              ),
       ),
       if (viewModel.tracks.isNotEmpty) ...[
         const SizedBox(height: 24),
@@ -3585,6 +3639,7 @@ class _DetailContentState extends State<_DetailContent> {
               if (targetNode.canRequestFocus) targetNode.requestFocus();
             },
             onSortArrowDown: () {
+              if (_playlistRows.currentState?.focusFirst() == true) return;
               if (displayedTracks.isNotEmpty) {
                 final first = displayedTracks.first;
                 final rawId = first.rawData['PlaylistItemId']?.toString();
@@ -3605,6 +3660,7 @@ class _DetailContentState extends State<_DetailContent> {
               if (targetNode.canRequestFocus) targetNode.requestFocus();
             },
             onFilterArrowDown: () {
+              if (_playlistRows.currentState?.focusFirst() == true) return;
               if (displayedTracks.isNotEmpty) {
                 final first = displayedTracks.first;
                 final rawId = first.rawData['PlaylistItemId']?.toString();
@@ -3716,6 +3772,7 @@ class _DetailContentState extends State<_DetailContent> {
             isPlaylist: isPlaylist,
             imageApi: viewModel.imageApi,
             onPlayTrack: (index) {
+              final source = queueSourceFor(item);
               final manager = GetIt.instance<PlaybackManager>();
               unawaited(() async {
                 final isAudio = displayedTracks.every(_isAudioItem);
@@ -3728,8 +3785,12 @@ class _DetailContentState extends State<_DetailContent> {
                   startPlayback: (launchSession) async {
                     await runPlaybackStart(
                       launchSession,
-                      () =>
-                          manager.playItems(displayedTracks, startIndex: index),
+                      () => manager.playItems(
+                        displayedTracks,
+                        startIndex: index,
+                        source: source,
+                        isRequestActive: () => launchSession?.isActive ?? true,
+                      ),
                     );
                     return true;
                   },
@@ -5020,6 +5081,7 @@ class DetailActionButtons extends StatefulWidget {
   /// When set, overrides the tracks played by the primary Play action and
   /// shuffle action for playlist items (e.g. honoring active sorting or filtering).
   final List<AggregatedItem>? playlistTracksOverride;
+  final PlaylistTrackView? playlistView;
 
   /// Callback when the Extras action button is pressed. When non-null, an Extras
   /// button is included in the actions row.
@@ -5075,6 +5137,7 @@ class DetailActionButtons extends StatefulWidget {
     this.actionsExpanded,
     this.onActionsExpandedChanged,
     this.playlistTracksOverride,
+    this.playlistView,
     this.onExtrasPressed,
     this.onCollectionsPressed,
     this.collectionsLabel,
@@ -6372,6 +6435,7 @@ class DetailActionButtonsState extends State<DetailActionButtons> {
   @override
   void dispose() {
     _downloadService?.removeListener(_onDownloadChanged);
+    _savedPlaylist?.dispose();
     _recordingOwners?.removeListener(_onOwnersChanged);
     _userSub?.cancel();
     _localTvPlayFocusNode.dispose();
@@ -7267,6 +7331,33 @@ class DetailActionButtonsState extends State<DetailActionButtons> {
   ///
   /// Kids Mode uses its own order rather than the saved arrangement, which
   /// belongs to the parent.
+  SavedPlaylistSessionStatus? _savedPlaylist;
+
+  /// Whether [origin] has a saved session, following it as it changes.
+  bool _watchSavedPlaylist(PlaylistQueueOrigin? origin) {
+    final current = _savedPlaylist;
+    final same =
+        current != null &&
+        origin != null &&
+        current.origin.serverId == origin.serverId &&
+        current.origin.userId == origin.userId &&
+        current.origin.playlistId == origin.playlistId;
+    if (!same) {
+      current
+        ?..removeListener(_onSavedPlaylistChanged)
+        ..dispose();
+      _savedPlaylist = origin == null
+          ? null
+          : (SavedPlaylistSessionStatus(origin)
+              ..addListener(_onSavedPlaylistChanged));
+    }
+    return _savedPlaylist?.saved ?? false;
+  }
+
+  void _onSavedPlaylistChanged() {
+    if (mounted) setState(() {});
+  }
+
   List<DetailButton> _orderedButtons(UserPreferences prefs) =>
       prefs.get(UserPreferences.kidsModeEnabled)
       ? DetailButton.kidsModeOrder
@@ -7575,7 +7666,7 @@ class DetailActionButtonsState extends State<DetailActionButtons> {
     _ensureTvPlayFocus(item.id);
 
     final playButton = _DetailActionButton(
-      label: playButtonLabel,
+      label: item.type == 'Playlist' ? l10n.play : playButtonLabel,
       isPrimary: true,
       icon: isPhoto
           ? Icons.photo
@@ -7618,6 +7709,16 @@ class DetailActionButtonsState extends State<DetailActionButtons> {
     final seerrTrailer = seerr?.state.bestTrailer;
     final seriesName = item.seriesName?.trim() ?? '';
 
+    final playlistOrigin = playlistQueueOriginFor(item);
+    final hasSavedPlaylist = _watchSavedPlaylist(playlistOrigin);
+    // Play, Resume, Shuffle for a playlist, unless the row was arranged.
+    final buttonOrder =
+        playlistOrigin != null &&
+            !prefs.get(UserPreferences.kidsModeEnabled) &&
+            prefs.get(detailButtonLayout.orderPreference).isEmpty
+        ? DetailButton.resumeBeforeShuffle(_orderedButtons(prefs))
+        : _orderedButtons(prefs);
+
     final byButton = <DetailButton, Widget>{
       if (_supportsShuffle(item) && shows(DetailButton.shuffle))
         DetailButton.shuffle: _DetailActionButton(
@@ -7627,7 +7728,17 @@ class DetailActionButtonsState extends State<DetailActionButtons> {
           icon: Icons.shuffle_rounded,
           onPressed: () => _shuffle(context, item),
         ),
-      if (item.type == 'Series' ||
+      if (playlistOrigin != null) ...{
+        // Only a playlist with a saved session can resume; Restart and
+        // Dismiss sit behind it the way Play's advanced options do.
+        if (hasSavedPlaylist)
+          DetailButton.restart: _DetailActionButton(
+            label: l10n.resume,
+            icon: Icons.history,
+            onPressed: () => resumeSavedPlaylist(context, playlistOrigin),
+            onLongPress: () => showSavedPlaylistActions(context, playlistOrigin),
+          ),
+      } else if (item.type == 'Series' ||
           (isBoxSet
               ? !(boxSetAllWatched || boxSetAllUnwatched)
               : (hasProgress && !isPhoto)))
@@ -7992,7 +8103,7 @@ class DetailActionButtonsState extends State<DetailActionButtons> {
       ?primaryAction,
       ?extrasButton,
       ?collectionsButton,
-      for (final button in _orderedButtons(prefs)) ...[
+      for (final button in buttonOrder) ...[
         ?byButton[button],
         ?cancelByButton[button],
       ],
@@ -8003,7 +8114,7 @@ class DetailActionButtonsState extends State<DetailActionButtons> {
       if (primaryAction != null) 'primary',
       if (extrasButton != null) 'extras',
       if (collectionsButton != null) 'collections',
-      for (final button in _orderedButtons(prefs)) ...[
+      for (final button in buttonOrder) ...[
         if (byButton[button] != null) button,
         if (cancelByButton[button] != null) ('cancel', button),
       ],
@@ -8043,7 +8154,7 @@ class DetailActionButtonsState extends State<DetailActionButtons> {
 
     if (widget.nouveauStyle) {
       final orderedSecondary = <(Object, _DetailActionButton)>[
-        for (final detailButton in _orderedButtons(prefs)) ...[
+        for (final detailButton in buttonOrder) ...[
           if (byButton[detailButton] case final btn?)
             if (_actionForOverflow(context, btn) case final action?)
               (detailButton, action),
@@ -9435,7 +9546,8 @@ class DetailActionButtonsState extends State<DetailActionButtons> {
       case 'MusicAlbum':
       case 'Playlist':
         if (item.type == 'Playlist' && widget.playlistTracksOverride != null) {
-          return widget.playlistTracksOverride!.length > 1;
+          return widget.playlistTracksOverride!.length > 1 ||
+              viewModel.playlistTracksMayBeIncomplete;
         }
         final playlistTracks =
             widget.playlistTracksOverride ?? viewModel.tracks;
@@ -10088,6 +10200,25 @@ class DetailActionButtonsState extends State<DetailActionButtons> {
     return (nextUnwatchedIndex >= 0 ? nextUnwatchedIndex : 0, Duration.zero);
   }
 
+  Future<List<AggregatedItem>> _readPlaylistView(
+    PlaylistQueueOrigin source,
+    PlaylistTrackView? view,
+    bool Function() wanted,
+  ) async {
+    final fallback = viewModel.playlistTracksMayBeIncomplete
+        ? null : widget.playlistTracksOverride ?? view?.call(viewModel.tracks) ?? viewModel.tracks;
+    if (fallback != null && shouldUseOfflineCatalog()) return fallback;
+    try {
+      final items = await GetIt.instance<PlaylistSessionPlayback>().freshItems(
+        source, wanted: wanted,
+      );
+      return view?.call(items) ?? items;
+    } catch (_) {
+      if (fallback != null && wanted() && shouldUseOfflineCatalog()) return fallback;
+      rethrow;
+    }
+  }
+
   Future<void> _playInternal(
     BuildContext context,
     AggregatedItem item, {
@@ -10096,6 +10227,9 @@ class DetailActionButtonsState extends State<DetailActionButtons> {
     bool useExternalPlayer = false,
   }) async {
     final manager = GetIt.instance<PlaybackManager>();
+    final source = queueSourceFor(item);
+    final applyPlaylistView = widget.playlistView;
+    final playlistInScope = _playlistLaunchScope(source);
     final mediaStreams = _mediaStreamsForCurrentSelection(item);
     final audioStreams = mediaStreams
         .where((s) => s['Type'] == 'Audio')
@@ -10719,7 +10853,12 @@ class DetailActionButtonsState extends State<DetailActionButtons> {
 
           case 'Playlist':
             var tracks = widget.playlistTracksOverride ?? viewModel.tracks;
-            if (tracks.isEmpty && widget.playlistTracksOverride == null) {
+            if (source is PlaylistQueueOrigin) {
+              tracks = await _readPlaylistView(
+                source, applyPlaylistView,
+                () => playlistInScope() && (launchSession?.isActive ?? context.mounted),
+              );
+            } else if (tracks.isEmpty && widget.playlistTracksOverride == null) {
               final client = _clientForItem(item);
               final data = await client.itemsApi.getPlaylistItems(item.id);
               tracks = _mapRawItemsForServer(data['Items'], item.serverId);
@@ -10736,11 +10875,9 @@ class DetailActionButtonsState extends State<DetailActionButtons> {
             }
             ensureLaunchStillWanted(launchSession);
 
-            // Start at the first unwatched item, or resume the one left partway
-            // through, instead of always restarting from the top.
-            final (startIndex, startPosition) = _resolveQueueResumeStart(
-              tracks,
-            );
+            final (startIndex, startPosition) = source is PlaylistQueueOrigin
+                ? (0, Duration.zero)
+                : _resolveQueueResumeStart(tracks);
 
             // Playlists can contain video, so honor the Dolby Vision
             // force-transcode check before allowing direct play/stream.
@@ -10752,6 +10889,9 @@ class DetailActionButtonsState extends State<DetailActionButtons> {
               launchSession,
               () => manager.playItems(
                 tracks,
+                source: source,
+                isRequestActive: () => playlistInScope() &&
+                    (launchSession?.isActive ?? context.mounted),
                 startIndex: startIndex,
                 startPosition: startPosition,
                 enableDirectPlay: directAllowed,
@@ -10915,19 +11055,39 @@ class DetailActionButtonsState extends State<DetailActionButtons> {
     AggregatedItem item,
   ) async {
     final manager = GetIt.instance<PlaybackManager>();
-    Future<({List<AggregatedItem> queue, bool isAudio, bool forceTranscode})?>
+    final source = queueSourceFor(item);
+    final applyPlaylistView = widget.playlistView;
+    final playlistInScope = _playlistLaunchScope(source);
+    Future<({List<AggregatedItem> queue, PlaylistPlaybackOrder? order, bool isAudio, bool forceTranscode})?>
     prepareQueue(PlaybackLaunchSession? session) async {
       // With a player route already up, the session is the lifecycle: the
       // rotation the player forces on a phone unmounts this context while
       // the start is still wanted. Without one the context is all there is.
-      bool launchGone() =>
-          session == null ? !context.mounted : !session.isActive;
+      bool launchGone() => !playlistInScope() ||
+          (session == null ? !context.mounted : !session.isActive);
       // A server that shuffles itself (Silo) hands out the order. Otherwise
       // every item is loaded and shuffled here.
-      final serverShuffled = await _serverShuffleQueue(item);
+      final serverShuffled = source is PlaylistQueueOrigin
+          ? null
+          : await _serverShuffleQueue(item);
       if (launchGone()) return null;
       final List<AggregatedItem> shuffled;
-      if (serverShuffled != null && serverShuffled.isNotEmpty) {
+      PlaylistPlaybackOrder? order;
+      if (source is PlaylistQueueOrigin) {
+        // Same eligibility as every other shuffle; the order is kept in full.
+        final items = await _readPlaylistView(
+          source, applyPlaylistView, () => !launchGone(),
+        );
+        shuffled = items
+            .where(isEligibleNextEpisodeCandidate)
+            .toList();
+        if (launchGone()) return null;
+        if (shuffled.isEmpty) return null;
+        order = PlaylistPlaybackOrder.freshShuffle(
+          shuffled.length,
+          repeat: manager.queueService.repeatMode,
+        );
+      } else if (serverShuffled != null && serverShuffled.isNotEmpty) {
         shuffled = List<AggregatedItem>.from(serverShuffled);
       } else {
         final queue = await _shuffleQueueForItem(item);
@@ -10937,7 +11097,8 @@ class DetailActionButtonsState extends State<DetailActionButtons> {
         if (playableQueue.isEmpty || launchGone()) return null;
         shuffled = List<AggregatedItem>.from(playableQueue)..shuffle();
       }
-      shuffled[0] = await _ensureHydrated(shuffled.first);
+      final first = order?.occurrence ?? 0;
+      shuffled[first] = await _ensureHydrated(shuffled[first]);
       if (launchGone()) return null;
       final isAudio = shuffled.every((queuedItem) {
         final mediaType = queuedItem.rawData['MediaType'] as String?;
@@ -10946,10 +11107,11 @@ class DetailActionButtonsState extends State<DetailActionButtons> {
       final forceTranscode =
           !isAudio &&
           context.mounted &&
-          await _shouldForceTranscodeForDolbyVision(context, [shuffled.first]);
+          await _shouldForceTranscodeForDolbyVision(context, [shuffled[first]]);
       if (launchGone()) return null;
       return (
         queue: shuffled,
+        order: order,
         isAudio: isAudio,
         forceTranscode: forceTranscode,
       );
@@ -10957,7 +11119,7 @@ class DetailActionButtonsState extends State<DetailActionButtons> {
 
     Future<bool> startPlayback(
       PlaybackLaunchSession? launchSession,
-      ({List<AggregatedItem> queue, bool isAudio, bool forceTranscode})
+      ({List<AggregatedItem> queue, PlaylistPlaybackOrder? order, bool isAudio, bool forceTranscode})
       prepared,
     ) => _runWithDolbyVisionStartupFallbackPrompt(
       context,
@@ -10966,6 +11128,10 @@ class DetailActionButtonsState extends State<DetailActionButtons> {
         launchSession,
         () => manager.playItems(
           prepared.queue,
+          source: source,
+          playlistOrder: prepared.order,
+          isRequestActive: () => playlistInScope() &&
+              (launchSession?.isActive ?? context.mounted),
           enableDirectPlay: !prepared.forceTranscode,
           enableDirectStream: !prepared.forceTranscode,
         ),
@@ -18084,12 +18250,18 @@ class _AlbumHeader extends StatelessWidget {
   final AggregatedItem item;
   final ImageApi imageApi;
   final bool isAudiobook;
+  final PlaylistRuntime? runtime;
   final VoidCallback? onRenameRequested;
+
+  /// Width over height of the artwork: a playlist's shape, else square.
+  final double artworkAspect;
 
   const _AlbumHeader({
     required this.item,
     required this.imageApi,
     this.isAudiobook = false,
+    this.runtime,
+    this.artworkAspect = 1,
     this.onRenameRequested,
   });
 
@@ -18100,22 +18272,36 @@ class _AlbumHeader extends StatelessWidget {
     final safeTop = MediaQuery.of(context).padding.top;
     final desktopScale = _desktopUiScale();
     final albumSize = isMobile ? 150.0 : 200.0 * desktopScale;
+    // A playlist keeps the same height in either shape and shows its whole
+    // artwork.
+    final albumWidth = albumSize * artworkAspect;
+    final isPlaylist = item.type == 'Playlist';
 
     final albumArt = ClipRRect(
       borderRadius: AppRadius.circular(8),
       child: item.primaryImageTag != null
-          ? OfflineAwareImage(
-              imageUrl: imageApi.getPrimaryImageUrl(
-                item.id,
-                maxHeight: 400,
-                tag: item.primaryImageTag,
+          // A playlist's frame is drawn like a card's, so its shape shows
+          // even when the artwork inside is another shape.
+          ? ColoredBox(
+              color: isPlaylist
+                  ? theme.colorScheme.surfaceContainerHighest.withValues(
+                      alpha: 0.2,
+                    )
+                  : Colors.transparent,
+              child: OfflineAwareImage(
+                imageUrl: imageApi.getPrimaryImageUrl(
+                  item.id,
+                  maxHeight: 400,
+                  tag: item.primaryImageTag,
+                ),
+                width: albumWidth,
+                height: albumSize,
+                fit: isPlaylist ? BoxFit.contain : BoxFit.cover,
+                errorWidget: (_, _, _) =>
+                    _albumPlaceholder(albumWidth, albumSize),
               ),
-              width: albumSize,
-              height: albumSize,
-              fit: BoxFit.cover,
-              errorWidget: (_, _, _) => _albumPlaceholder(albumSize),
             )
-          : _albumPlaceholder(albumSize),
+          : _albumPlaceholder(albumWidth, albumSize),
     );
 
     final info = Column(
@@ -18167,7 +18353,7 @@ class _AlbumHeader extends StatelessWidget {
           ),
         ],
         const SizedBox(height: 8),
-        _AlbumMeta(item: item, isAudiobook: isAudiobook),
+        _AlbumMeta(item: item, isAudiobook: isAudiobook, runtime: runtime),
       ],
     );
 
@@ -18186,10 +18372,10 @@ class _AlbumHeader extends StatelessWidget {
     );
   }
 
-  Widget _albumPlaceholder(double size) {
+  Widget _albumPlaceholder(double width, double height) {
     return Container(
-      width: size,
-      height: size,
+      width: width,
+      height: height,
       color: Colors.white.withValues(alpha: 0.1),
       child: const AdaptiveIcon(Icons.album, color: Colors.white24, size: 64),
     );
@@ -18199,8 +18385,13 @@ class _AlbumHeader extends StatelessWidget {
 class _AlbumMeta extends StatelessWidget {
   final AggregatedItem item;
   final bool isAudiobook;
+  final PlaylistRuntime? runtime;
 
-  const _AlbumMeta({required this.item, this.isAudiobook = false});
+  const _AlbumMeta({
+    required this.item,
+    this.isAudiobook = false,
+    this.runtime,
+  });
 
   @override
   Widget build(BuildContext context) {
@@ -18214,6 +18405,8 @@ class _AlbumMeta extends StatelessWidget {
             : AppLocalizations.of(context).trackCount(songCount),
       );
     }
+    // A playlist's whole runtime, beside its count.
+    parts.addAll(playlistRuntimeParts(AppLocalizations.of(context), runtime));
     if (item.genres.isNotEmpty) {
       final genresList = item.type == 'Playlist'
           ? item.genres
@@ -18231,9 +18424,27 @@ class _AlbumMeta extends StatelessWidget {
   }
 }
 
-class _AlbumActions extends StatelessWidget {
+bool Function() _playlistLaunchScope(QueueSource? source) =>
+    source is PlaylistQueueOrigin
+    ? GetIt.instance<PlaylistSessionPlayback>().guard((
+        server: source.serverId,
+        user: source.userId,
+        playlist: source.playlistId,
+      ))
+    : () => true;
+
+/// Exercises the real Classic Play/Shuffle controls without a full detail page.
+@visibleForTesting
+Widget classicAlbumActionsForTesting({
+  required AggregatedItem item,
+  required List<AggregatedItem> tracks,
+}) => _AlbumActions(item: item, tracks: tracks, showAddToPlaylist: false);
+
+class _AlbumActions extends StatefulWidget {
   final AggregatedItem item;
   final List<AggregatedItem> tracks;
+  final PlaylistTrackView? playlistView;
+  final bool playlistTracksMayBeIncomplete;
   final FocusNode? playFocusNode;
   final bool autofocusPlay;
   final VoidCallback? onPlayDown;
@@ -18241,10 +18452,13 @@ class _AlbumActions extends StatelessWidget {
   final VoidCallback? onDownloadAll;
   final VoidCallback? onDeleteDownloaded;
   final VoidCallback? onDeletePlaylist;
+  final VoidCallback? onArtworkFormat;
 
   const _AlbumActions({
     required this.item,
     required this.tracks,
+    this.playlistView,
+    this.playlistTracksMayBeIncomplete = false,
     this.playFocusNode,
     this.autofocusPlay = false,
     this.onPlayDown,
@@ -18252,13 +18466,35 @@ class _AlbumActions extends StatelessWidget {
     this.onDownloadAll,
     this.onDeleteDownloaded,
     this.onDeletePlaylist,
+    this.onArtworkFormat,
   });
+
+  @override
+  State<_AlbumActions> createState() => _AlbumActionsState();
+}
+
+class _AlbumActionsState extends State<_AlbumActions> {
+  int _launchGeneration = 0;
+
+  @override
+  void didUpdateWidget(covariant _AlbumActions oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.item.id != widget.item.id ||
+        oldWidget.item.serverId != widget.item.serverId) {
+      ++_launchGeneration;
+    }
+  }
 
   void _playAndOpen(
     BuildContext context,
     PlaybackManager manager,
-    List<AggregatedItem> queue,
-  ) {
+    List<AggregatedItem> queue, {
+    PlaylistPlaybackOrder? playlistOrder,
+    PlaylistQueueOrigin? origin,
+    bool Function()? inScope,
+  }) {
+    final request = ++_launchGeneration;
+    final source = origin ?? queueSourceFor(widget.item);
     final isAudioQueue = queue.every(_isAudioItem);
     unawaited(() async {
       try {
@@ -18271,7 +18507,14 @@ class _AlbumActions extends StatelessWidget {
           startPlayback: (launchSession) async {
             await runPlaybackStart(
               launchSession,
-              () => manager.playItems(queue),
+              () => manager.playItems(
+                queue,
+                source: source,
+                playlistOrder: playlistOrder,
+                isRequestActive: () => request == _launchGeneration &&
+                    (inScope?.call() ?? true) &&
+                    (launchSession?.isActive ?? context.mounted),
+              ),
             );
             return true;
           },
@@ -18289,11 +18532,69 @@ class _AlbumActions extends StatelessWidget {
         mediaType == 'Audio';
   }
 
+  Future<void> _playPlaylistView(
+    BuildContext context,
+    PlaybackManager manager,
+    PlaylistQueueOrigin origin,
+    PlaylistTrackView view, {
+    required bool shuffle,
+  }) async {
+    final sessions = GetIt.instance<PlaylistSessionPlayback>();
+    final inScope = sessions.guard((
+      server: origin.serverId, user: origin.userId, playlist: origin.playlistId,
+    ));
+    final request = ++_launchGeneration;
+    final route = ModalRoute.of(context);
+    final root = Navigator.maybeOf(context, rootNavigator: true);
+    final routes = <ModalRoute<dynamic>>[?route];
+    var navigator = route?.navigator;
+    while (navigator != null && navigator != root) {
+      final host = ModalRoute.of(navigator.context);
+      if (host == null || identical(host.navigator, navigator)) break;
+      routes.add(host);
+      navigator = host.navigator;
+    }
+    bool wanted() => context.mounted && request == _launchGeneration &&
+        inScope() && routes.every((route) => route.isCurrent);
+    final fallback = widget.playlistTracksMayBeIncomplete ? null : widget.tracks;
+    void tell(String message) => ScaffoldMessenger.maybeOf(context)
+        ?.showSnackBar(SnackBar(content: Text(message)));
+    Future<List<AggregatedItem>> readQueue() async {
+      if (fallback != null && shouldUseOfflineCatalog()) return fallback;
+      try {
+        return view(await sessions.freshItems(origin, wanted: wanted));
+      } catch (_) {
+        if (fallback != null && wanted() && shouldUseOfflineCatalog()) {
+          return fallback;
+        }
+        rethrow;
+      }
+    }
+    try {
+      final queue = await readQueue();
+      if (!context.mounted || !wanted()) return;
+      if (queue.isEmpty) {
+        tell(AppLocalizations.of(context).noItemsFound);
+        return;
+      }
+      _playAndOpen(context, manager, queue,
+        origin: origin, inScope: inScope,
+        playlistOrder: shuffle ? PlaylistPlaybackOrder.freshShuffle(
+          queue.length, repeat: manager.queueService.repeatMode,
+        ) : null,
+      );
+    } catch (_) {
+      if (context.mounted && wanted()) {
+        tell(AppLocalizations.of(context).unavailable);
+      }
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final manager = GetIt.instance<PlaybackManager>();
     final offlineRepo = GetIt.instance<OfflineRepository>();
-    final trackIds = tracks.map((track) => track.id).toSet();
+    final trackIds = widget.tracks.map((track) => track.id).toSet();
     if (trackIds.isEmpty) {
       return _buildActions(context, manager, false);
     }
@@ -18319,8 +18620,13 @@ class _AlbumActions extends StatelessWidget {
     PlaybackManager manager,
     bool hasDownloadedTracks,
   ) {
+    final _AlbumActions(:item, :tracks, :playlistView, :playlistTracksMayBeIncomplete,
+      :playFocusNode, :autofocusPlay, :onPlayDown, :showAddToPlaylist, :onDownloadAll,
+      :onDeleteDownloaded, :onDeletePlaylist, :onArtworkFormat) = widget;
     final l10n = AppLocalizations.of(context);
-    final hasPlay = tracks.isNotEmpty;
+    final canReadFullView = playlistTracksMayBeIncomplete &&
+        playlistView != null && queueSourceFor(item) is PlaylistQueueOrigin;
+    final hasPlay = tracks.isNotEmpty || canReadFullView;
     final rawButtons = <_DetailActionButton>[
       if (hasPlay) ...[
         _DetailActionButton(
@@ -18330,16 +18636,40 @@ class _AlbumActions extends StatelessWidget {
           autofocus: autofocusPlay,
           onArrowDown: onPlayDown,
           onPressed: () {
-            if (tracks.isEmpty) return;
-            _playAndOpen(context, manager, tracks);
+            final origin = queueSourceFor(item);
+            final view = playlistView;
+            if (origin is PlaylistQueueOrigin && view != null) {
+              unawaited(_playPlaylistView(context, manager, origin, view, shuffle: false));
+              return;
+            }
+            if (tracks.isNotEmpty) _playAndOpen(context, manager, tracks);
           },
         ),
-        if (tracks.length > 1)
+        if (tracks.length > 1 || canReadFullView)
           _DetailActionButton(
             label: l10n.shuffle,
             icon: Icons.shuffle,
             onArrowDown: onPlayDown,
             onPressed: () {
+              // A playlist session keeps the playlist order under the shuffle.
+              final origin = queueSourceFor(item);
+              if (origin is PlaylistQueueOrigin) {
+                final view = playlistView;
+                if (view != null) {
+                  unawaited(_playPlaylistView(context, manager, origin, view, shuffle: true));
+                  return;
+                }
+                _playAndOpen(
+                  context,
+                  manager,
+                  tracks,
+                  playlistOrder: PlaylistPlaybackOrder.freshShuffle(
+                    tracks.length,
+                    repeat: manager.queueService.repeatMode,
+                  ),
+                );
+                return;
+              }
               if (tracks.isEmpty) return;
               final shuffled = List<AggregatedItem>.from(tracks)..shuffle();
               _playAndOpen(context, manager, shuffled);
@@ -18351,21 +18681,28 @@ class _AlbumActions extends StatelessWidget {
           label: l10n.download,
           icon: Icons.download_for_offline,
           onArrowDown: onPlayDown,
-          onPressed: onDownloadAll!,
+          onPressed: onDownloadAll,
         ),
       if (onDeleteDownloaded != null && hasDownloadedTracks)
         _DetailActionButton(
           label: l10n.deleteDownloaded,
           icon: Icons.delete_sweep,
           onArrowDown: onPlayDown,
-          onPressed: onDeleteDownloaded!,
+          onPressed: onDeleteDownloaded,
+        ),
+      if (onArtworkFormat != null)
+        _DetailActionButton(
+          label: l10n.playlistArtworkAction,
+          icon: Icons.aspect_ratio,
+          onArrowDown: onPlayDown,
+          onPressed: onArtworkFormat,
         ),
       if (onDeletePlaylist != null)
         _DetailActionButton(
           label: l10n.delete,
           icon: Icons.delete_outline,
           onArrowDown: onPlayDown,
-          onPressed: onDeletePlaylist!,
+          onPressed: onDeletePlaylist,
         ),
       if (showAddToPlaylist)
         _DetailActionButton(
@@ -18544,6 +18881,9 @@ class DetailTrackList extends StatelessWidget {
     this.imageApi,
   });
 
+  // Disc headers break the fixed row geometry used to reach unmounted rows.
+  bool get canUsePlaylistSliver => isPlaylist && !groupByDisc;
+
   @override
   Widget build(BuildContext context) {
     if (!PlatformDetection.isTV && reorderable && onReorder != null) {
@@ -18654,7 +18994,293 @@ class DetailTrackList extends StatelessWidget {
   }
 }
 
+/// A playlist section in the owning detail viewport, not a nested scroll view.
+class PlaylistTrackSliver extends StatefulWidget {
+  final DetailTrackList list;
+
+  const PlaylistTrackSliver({super.key, required this.list});
+
+  @override
+  State<PlaylistTrackSliver> createState() => PlaylistTrackSliverState();
+}
+
+class PlaylistTrackSliverState extends State<PlaylistTrackSliver>
+    with RouteAware {
+  final _mountedRows = <Object, FocusNode>{};
+  late List<Object> _keys;
+  late Map<Object, int> _indices;
+  int _focusRequest = 0;
+  ModalRoute<dynamic>? _route;
+
+  // The occurrence the user last had focus on, kept by logical identity (and
+  // position, for when that occurrence is gone) rather than by a node: a row
+  // outside the viewport has no node, and a list this long cannot keep one for
+  // every row.
+  Object? _lastFocusedKey;
+  int _lastFocusedIndex = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    _indexTracks();
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final route = ModalRoute.of(context);
+    if (route == null || route == _route) return;
+    if (_route != null) routeLifecycleObserver.unsubscribe(this);
+    _route = route;
+    routeLifecycleObserver.subscribe(this, route);
+  }
+
+  @override
+  void dispose() {
+    if (_route != null) routeLifecycleObserver.unsubscribe(this);
+    // Invalidate any restore still waiting for a frame.
+    _focusRequest++;
+    super.dispose();
+  }
+
+  @override
+  void didUpdateWidget(PlaylistTrackSliver oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!identical(widget.list.tracks, oldWidget.list.tracks)) {
+      _indexTracks();
+    }
+  }
+
+  // Whether a row had focus when another screen was pushed over this one.
+  // Only then is returning focus to a row right: a screen opened from the
+  // Play, Shuffle or Sort button must hand focus back to that button.
+  bool _rowHadFocusWhenCovered = false;
+
+  @override
+  void didPushNext() {
+    _rowHadFocusWhenCovered = _mountedRows.values.any((node) => node.hasFocus);
+  }
+
+  /// Back from a screen pushed over this one (the player, the queue panel)
+  /// that was opened from a row. The covered route normally keeps its scroll
+  /// offset and focused row, in which case there is nothing to do. When focus
+  /// did not survive and landed somewhere else, such as the top of the page,
+  /// put it back on the occurrence the user left; see [restoreFocus].
+  @override
+  void didPopNext() {
+    if (!_rowHadFocusWhenCovered) return;
+    _rowHadFocusWhenCovered = false;
+    // Flutter and the page's own return handling settle focus around the same
+    // frame, so check once after it and once more shortly after; each check
+    // leaves a row that already has focus alone.
+    WidgetsBinding.instance.addPostFrameCallback((_) => restoreFocus());
+    final request = _focusRequest;
+    Future<void>.delayed(const Duration(milliseconds: 150), () {
+      if (mounted && request == _focusRequest) restoreFocus();
+    });
+  }
+
+  /// Returns focus to the last focused occurrence, scrolling it into the
+  /// mounted window first if it is not there. If that occurrence no longer
+  /// exists (removed, or filtered out) the row now at its old position takes
+  /// its place. Does nothing when a row of this list already has focus, when
+  /// nothing was focused yet, or when this route is not the current one.
+  bool restoreFocus() {
+    if (!mounted || _keys.isEmpty || _lastFocusedKey == null) return false;
+    if (ModalRoute.of(context)?.isCurrent == false) return false;
+    if (_mountedRows.values.any((node) => node.hasFocus)) return false;
+    final index = _indices[_lastFocusedKey] ??
+        _lastFocusedIndex.clamp(0, _keys.length - 1);
+    return _focusAt(index);
+  }
+
+  void _rememberFocus(Object key) {
+    final index = _indices[key];
+    if (index == null) return;
+    _lastFocusedKey = key;
+    _lastFocusedIndex = index;
+  }
+
+  void _indexTracks() {
+    // A row moved by a reorder keeps its key but not its position; follow it
+    // so the fallback for a later removal lands beside where it really was.
+    if (_lastFocusedKey != null) {
+      _lastFocusedIndex = _indices[_lastFocusedKey] ?? _lastFocusedIndex;
+    }
+    final counts = <Object, int>{};
+    _keys = [for (final track in widget.list.tracks) _occurrenceKey(track, counts)];
+    _indices = {for (final (index, key) in _keys.indexed) key: index};
+  }
+
+  static Object _occurrenceKey(AggregatedItem track, Map<Object, int> counts) {
+    // Some backends have no entry ID; retain the model identity across local
+    // sorting/filtering rather than merging equal media IDs into one row.
+    final id = track.rawData['PlaylistItemId']?.toString();
+    final Object identity = id != null && id.isNotEmpty ? id : track;
+    return (identity, counts.update(identity, (n) => n + 1, ifAbsent: () => 0));
+  }
+
+  bool focusFirst() => _focusAt(0);
+
+  bool _focusAt(int index) {
+    if (index < 0 || index >= _keys.length) return false;
+    final key = _keys[index];
+    final request = ++_focusRequest;
+    final node = _mountedRows[key];
+    if (node?.context?.mounted == true) {
+      node!.requestFocus();
+      return true;
+    }
+
+    // A focus node doesn't exist until its row mounts. Reveal the fixed-extent
+    // slot in the same viewport, then transfer focus only if still on this list.
+    final sliver = context.findRenderObject();
+    if (sliver is! RenderSliver || sliver.geometry == null) return false;
+    final position = Scrollable.of(context).position;
+    final viewport = RenderAbstractViewport.of(sliver);
+    final offset = viewport.getOffsetToReveal(sliver, 0).offset +
+        index * TrackTile.rowExtent;
+    final from = FocusManager.instance.primaryFocus;
+    position.jumpTo(offset.clamp(position.minScrollExtent, position.maxScrollExtent));
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || request != _focusRequest || _indices[key] != index ||
+          ModalRoute.of(context)?.isCurrent == false ||
+          FocusManager.instance.primaryFocus != from) {
+        return;
+      }
+      _mountedRows[key]?.requestFocus();
+    });
+    return true;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final list = widget.list;
+    int? findIndex(Key key) => _indices[(key as ValueKey<Object>).value];
+    Widget buildRow(BuildContext context, int index) {
+        final key = _keys[index];
+        final track = list.tracks[index];
+        return _PlaylistTrackRow(
+          key: ValueKey<Object>(key),
+          onMount: (node) => _mountedRows[key] = node,
+          onFocused: () => _rememberFocus(key),
+          onUnmount: (node) {
+            if (identical(_mountedRows[key], node)) _mountedRows.remove(key);
+          },
+          onDirection: (delta) => _focusAt(index + delta),
+          builder: (node) => TrackTile(
+            track: track,
+            focusNode: node,
+            onArrowUp: index == 0 ? list.onFirstTrackUp : null,
+            onFocused: list.onTrackFocused == null ? null : () => list.onTrackFocused!(track),
+            index: index + 1,
+            totalCount: list.tracks.length,
+            currentIndex: index,
+            reorderable: list.reorderable,
+            reorderIndex: index,
+            onTap: () => list.onPlayTrack(index),
+            onRemoveFromPlaylist: list.onRemoveFromPlaylist,
+            onMoveUp: list.onMoveUp,
+            onMoveDown: list.onMoveDown,
+            isAudiobook: list.isAudiobook,
+            isPlaylist: true,
+            showAlbum: list.showAlbum,
+            imageApi: list.imageApi,
+          ),
+        );
+    }
+
+    final reorder = list.onReorder;
+    if (!PlatformDetection.isTV && list.reorderable && reorder != null) {
+      return SliverReorderableList(
+        itemExtent: TrackTile.rowExtent,
+        itemCount: _keys.length,
+        // Flutter wraps reorderable children in private global keys before
+        // calling the delegate, so the ordinary row-key lookup cannot be used.
+        itemBuilder: buildRow,
+        // DetailTrackList's callback still uses the pre-removal index.
+        onReorderItem: (from, to) => reorder(from, to > from ? to + 1 : to),
+      );
+    }
+    return SliverFixedExtentList.builder(
+      itemExtent: TrackTile.rowExtent,
+      itemCount: _keys.length,
+      findChildIndexCallback: findIndex,
+      itemBuilder: buildRow,
+    );
+  }
+}
+
+class _PlaylistTrackRow extends StatefulWidget {
+  final ValueChanged<FocusNode> onMount;
+  final VoidCallback onFocused;
+  final ValueChanged<FocusNode> onUnmount;
+  final bool Function(int) onDirection;
+  final Widget Function(FocusNode) builder;
+
+  const _PlaylistTrackRow({
+    super.key,
+    required this.onMount,
+    required this.onFocused,
+    required this.onUnmount,
+    required this.onDirection,
+    required this.builder,
+  });
+
+  @override
+  State<_PlaylistTrackRow> createState() => _PlaylistTrackRowState();
+}
+
+class _PlaylistTrackRowState extends State<_PlaylistTrackRow>
+    with AutomaticKeepAliveClientMixin {
+  final _node = FocusNode(debugLabel: 'playlist-track');
+
+  // The focused row survives the scroll that mounts its destination; all other
+  // rows release their node as soon as they leave the viewport cache.
+  @override
+  bool get wantKeepAlive => _node.hasFocus;
+
+  @override
+  void initState() {
+    super.initState();
+    _node.addListener(updateKeepAlive);
+    _node.addListener(_reportFocus);
+    widget.onMount(_node);
+  }
+
+  void _reportFocus() {
+    if (_node.hasPrimaryFocus) widget.onFocused();
+  }
+
+  @override
+  void dispose() {
+    widget.onUnmount(_node);
+    _node.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    super.build(context);
+    return Focus(
+      canRequestFocus: false,
+      onKeyEvent: (_, event) {
+        if (event.isActionable && event.logicalKey.isDirectional) {
+          final key = event.logicalKey;
+          if ((key.isUpKey || key.isDownKey) &&
+              widget.onDirection(key.isDownKey ? 1 : -1)) {
+            return KeyEventResult.handled;
+          }
+        }
+        return KeyEventResult.ignored;
+      },
+      child: widget.builder(_node),
+    );
+  }
+}
+
 class TrackTile extends StatefulWidget {
+  static const rowExtent = 56.0;
   final AggregatedItem track;
   final FocusNode? focusNode;
   final VoidCallback? onFocused;
@@ -18957,7 +19583,7 @@ class _TrackTileState extends State<TrackTile> with FocusStateMixin {
           behavior: HitTestBehavior.opaque,
           child: AnimatedContainer(
             duration: const Duration(milliseconds: 120),
-            height: 56,
+            height: TrackTile.rowExtent,
             decoration: BoxDecoration(
               color: showFocusBorder ? activeBackground : baseBackground,
               borderRadius: AppRadius.circular(4),

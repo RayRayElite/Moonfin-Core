@@ -27,10 +27,17 @@ class SpotlightModalSection {
   final Widget Function(BuildContext context, FocusNode? firstFocusNode)
   builder;
 
+  /// A section with very many rows supplies its body as a sliver instead, so
+  /// the modal can mount only the rows near the viewport. The modal scrolls it
+  /// in one scroll view with the other sections. [builder] is then unused
+  /// (keep it as the fallback body for a host that cannot take slivers).
+  final Widget Function(BuildContext context)? sliverBuilder;
+
   const SpotlightModalSection({
     this.id,
     this.title,
     required this.builder,
+    this.sliverBuilder,
     this.count,
     this.collapsible = false,
     this.initiallyExpanded = true,
@@ -304,7 +311,69 @@ class _SpotlightModalShellState extends State<_SpotlightModalShell> {
       }
     }
 
-    final scrollView = SingleChildScrollView(
+    final lazy = _sections.any((s) => s.sliverBuilder != null);
+    final scrollView = lazy
+        ? CustomScrollView(
+            controller: _scrollController,
+            slivers: [
+              SliverPadding(
+                padding: const EdgeInsets.fromLTRB(24, 16, 24, 24),
+                sliver: SliverMainAxisGroup(
+                  slivers: [
+                    for (var i = 0; i < _sections.length; i++) ...[
+                      if (i > 0)
+                        SliverToBoxAdapter(
+                          child: SizedBox(
+                            height: _sections[i - 1].collapsible &&
+                                    !_isSectionExpanded(
+                                      _sections[i - 1],
+                                      i - 1,
+                                    )
+                                ? 8
+                                : 24,
+                          ),
+                        ),
+                      if (_sections[i].title case final title?)
+                        SliverToBoxAdapter(
+                          child: Padding(
+                            padding: EdgeInsets.only(
+                              bottom: _isSectionExpanded(_sections[i], i)
+                                  ? 10
+                                  : 0,
+                            ),
+                            // Loose width, as in the Column of the other path.
+                            child: Align(
+                              alignment: Alignment.centerLeft,
+                              child: _sectionHeader(
+                                context,
+                                textTheme,
+                                _sections[i],
+                                title,
+                                i,
+                                _isSectionExpanded(_sections[i], i),
+                              ),
+                            ),
+                          ),
+                        ),
+                      if (_isSectionExpanded(_sections[i], i))
+                        if (_sections[i].sliverBuilder case final sliver?)
+                          sliver(context)
+                        else
+                          SliverToBoxAdapter(
+                            child: _sections[i].builder(
+                              context,
+                              i == firstFocusableIndex
+                                  ? _firstCellFocusNode
+                                  : null,
+                            ),
+                          ),
+                    ],
+                  ],
+                ),
+              ),
+            ],
+          )
+        : SingleChildScrollView(
       controller: _scrollController,
       padding: const EdgeInsets.fromLTRB(24, 16, 24, 24),
       child: Column(

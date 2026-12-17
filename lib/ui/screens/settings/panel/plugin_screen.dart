@@ -101,7 +101,7 @@ class _PluginScreenState extends State<_PluginScreen> {
                 children: [
                   if (_client case final client?)
                     if (plexMoonbasePreference(client)
-                        case final moonbaseUrl?)
+                        case final moonbaseUrl?) ...[
                       _EditableStringPreferenceTile(
                         preference: moonbaseUrl,
                         title: l10n.moonbaseAddress,
@@ -109,6 +109,16 @@ class _PluginScreenState extends State<_PluginScreen> {
                         hintText: plexMoonbaseDefault(client) ?? '',
                         onChanged: (_) => _refresh(context),
                       ),
+                      // Playlist session sync lives with the Moonbase it
+                      // uses; the dialog says whether that Moonbase can.
+                      if (playlistSyncOffered())
+                        ListTile(
+                          leading: const Icon(Icons.playlist_play),
+                          title: Text(l10n.playlistSyncTitle),
+                          subtitle: Text(l10n.playlistSyncDescription),
+                          onTap: () => openPlaylistSyncSettings(context),
+                        ),
+                    ],
                   const PluginSettingsSection(),
                 ],
               ),

@@ -851,4 +851,57 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byType(ModernDetailContent), findsOneWidget);
   });
+
+  testWidgets('a playlist shows its whole runtime beside its count', (
+    tester,
+  ) async {
+    Map<String, dynamic> entry(String id, int? minutes, String entryId) => {
+      'Id': id,
+      'Name': id,
+      'Type': 'Episode',
+      'PlaylistItemId': entryId,
+      'RunTimeTicks': ?(minutes == null ? null : minutes * 60 * 10000000),
+    };
+    when(() => itemsApi.getPlaylistItems('item-1')).thenAnswer(
+      (_) async => {
+        'Items': [
+          entry('a', 30, '1'),
+          entry('a', 30, '2'),
+          entry('b', 24 * 60, '3'),
+          entry('c', null, '4'),
+        ],
+        'TotalRecordCount': 4,
+      },
+    );
+    final vm = viewModel('Playlist');
+    await pumpContent(tester, vm);
+    await tester.pumpAndSettle();
+    expect(
+      find.textContaining('4 tracks • 1d 1h • 1 item without a duration'),
+      findsOneWidget,
+    );
+  });
+
+  testWidgets('a playlist loaded only in part shows the server total', (
+    tester,
+  ) async {
+    when(() => itemsApi.getPlaylistItems('item-1')).thenAnswer(
+      (_) async => {
+        'Items': [
+          {'Id': 'a', 'Name': 'a', 'Type': 'Episode', 'RunTimeTicks': 1},
+        ],
+        'TotalRecordCount': 5599,
+      },
+    );
+    final data = itemData('Playlist')
+      ..['RunTimeTicks'] = const Duration(days: 94, hours: 8).inMicroseconds * 10;
+    final vm = viewModel('Playlist', data: data);
+    await pumpContent(tester, vm);
+    await tester.pumpAndSettle();
+    expect(vm.playlistRuntime, (
+      total: const Duration(days: 94, hours: 8),
+      unknown: null,
+    ));
+    expect(find.textContaining('94d 8h'), findsOneWidget);
+  });
 }

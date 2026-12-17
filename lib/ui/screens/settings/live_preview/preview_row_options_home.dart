@@ -996,8 +996,8 @@ class _HomeFrame {
     }
     if (api == null) {
       final ar = rowModern
-          ? (row.isAudio ? 1.0 : 2 / 3)
-          : aspectRatioForRowItem(item, row, _imageType(row));
+          ? modernRowCardAspect(row, item, prefs)
+          : aspectRatioForRowItem(item, row, _imageType(row), prefs: prefs);
       final height = rowModern
           ? modernHeight
           : (ar > 1 ? posterSize.landscapeHeight : posterSize.portraitHeight) *
@@ -1037,7 +1037,7 @@ class _HomeFrame {
     final type = isSeerrFilterRow(row) ? ImageType.thumb : _imageType(row);
     var tallest = 0.0;
     for (final item in row.items) {
-      final ar = aspectRatioForRowItem(item, row, type);
+      final ar = aspectRatioForRowItem(item, row, type, prefs: prefs);
       final height =
           (ar > 1 ? posterSize.landscapeHeight : posterSize.portraitHeight) *
           platformScale;

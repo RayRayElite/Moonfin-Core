@@ -283,12 +283,24 @@ Future<void> playMusicTrack(BuildContext context, AggregatedItem item) async {
 Future<void> playMusicTracks(
   BuildContext context,
   List<AggregatedItem> tracks, {
+  QueueSource? source,
   int startIndex = 0,
+  bool shuffle = false,
 }) async {
   if (tracks.isEmpty) return;
-  await GetIt.instance<PlaybackManager>().playItems(
-    tracks,
+  final manager = GetIt.instance<PlaybackManager>();
+  // A playlist session keeps the playlist order under the shuffle.
+  final keepOrder = shuffle && source is PlaylistQueueOrigin;
+  await manager.playItems(
+    shuffle && !keepOrder ? (List.of(tracks)..shuffle()) : tracks,
+    source: source,
     startIndex: startIndex,
+    playlistOrder: keepOrder
+        ? PlaylistPlaybackOrder.freshShuffle(
+            tracks.length,
+            repeat: manager.queueService.repeatMode,
+          )
+        : null,
   );
   if (context.mounted) context.push(Destinations.audioPlayer);
 }

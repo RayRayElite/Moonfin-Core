@@ -10,7 +10,10 @@ import '../../l10n/current_app_localizations.dart';
 import '../../preference/detail_section_layout.dart';
 import '../../preference/preference_constants.dart';
 import '../../preference/user_preferences.dart';
+import '../../util/artwork_changes.dart';
+import '../../util/playlist_duration.dart';
 import '../models/aggregated_item.dart';
+import '../offline/connectivity_aware_media_server_client.dart';
 import '../models/lyrics.dart';
 import '../models/tmdb_item_ref.dart';
 import '../services/blocked_content_gate.dart';
@@ -431,6 +434,52 @@ class ItemDetailViewModel extends ChangeNotifier {
   List<AggregatedItem> _tracks = const [];
   List<AggregatedItem> get tracks => _tracks;
 
+  /// How many entries the response that loaded [tracks] said a playlist has,
+  /// and whether it came from the downloads catalog rather than the server.
+  int? _tracksReported;
+  bool _tracksOffline = false;
+
+  bool get playlistTracksMayBeIncomplete {
+    final count = _tracksReported;
+    return count != null ? count > _tracks.length : !_tracksOffline && _tracks.isNotEmpty;
+  }
+
+  ({
+    AggregatedItem? item,
+    List<AggregatedItem> tracks,
+    int? reported,
+    PlaylistRuntime? runtime,
+  })?
+  _playlistRuntimeCache;
+
+  /// A playlist's combined runtime for its detail page, worked out once per
+  /// load of its entries. Null for anything but a playlist, or when neither
+  /// the whole playlist nor a server total is known.
+  PlaylistRuntime? get playlistRuntime {
+    final item = _item;
+    if (item == null || item.type != 'Playlist') return null;
+    final cached = _playlistRuntimeCache;
+    if (cached != null &&
+        identical(cached.item, item) &&
+        identical(cached.tracks, _tracks) &&
+        cached.reported == _tracksReported) {
+      return cached.runtime;
+    }
+    final runtime = playlistRuntimeOf(
+      playlist: item,
+      entries: _tracks,
+      reportedCount: _tracksReported,
+      offline: _tracksOffline,
+    );
+    _playlistRuntimeCache = (
+      item: item,
+      tracks: _tracks,
+      reported: _tracksReported,
+      runtime: runtime,
+    );
+    return runtime;
+  }
+
   List<AggregatedItem> _collectionItems = const [];
   List<AggregatedItem> get collectionItems => _collectionItems;
 
@@ -618,6 +667,9 @@ class ItemDetailViewModel extends ChangeNotifier {
   final String? _serverId;
   final String? _libraryId;
   bool _isDisposed = false;
+
+  /// Moves on with every full load, so an older artwork read can't undo it.
+  int _itemLoads = 0;
 
   /// What the server probed in place of the item's placeholder source, kept so
   /// a reload of the item doesn't put the placeholder back.
@@ -1021,6 +1073,7 @@ class ItemDetailViewModel extends ChangeNotifier {
     _similarInitialLoadComplete = false;
     _state = ItemDetailState.loading;
     _castLoadGeneration++;
+    _itemLoads++;
     _parentActors = const [];
     _collectionItems = const [];
     _missingCollectionItems = const [];
@@ -1611,6 +1664,8 @@ class ItemDetailViewModel extends ChangeNotifier {
             );
       final items = (data['Items'] as List?) ?? [];
       _tracks = _mapItems(items);
+      _tracksReported = (data['TotalRecordCount'] as num?)?.toInt();
+      _tracksOffline = shouldUseOfflineCatalog();
       notifyListeners();
     } catch (_) {}
   }
@@ -1635,11 +1690,17 @@ class ItemDetailViewModel extends ChangeNotifier {
     if (entryId == null) return;
 
     final previousTracks = List<AggregatedItem>.from(_tracks);
+    final previousReported = _tracksReported;
     _tracks = _tracks.where((t) {
       final sameId = t.id == track.id;
       final sameEntry = _playlistEntryId(t) == entryId;
       return !(sameId && sameEntry);
     }).toList();
+    // The list is still the whole playlist, so its total follows at once.
+    if (previousReported != null) {
+      _tracksReported =
+          previousReported - (previousTracks.length - _tracks.length);
+    }
     notifyListeners();
 
     try {
@@ -1648,6 +1709,7 @@ class ItemDetailViewModel extends ChangeNotifier {
       await _reload();
     } catch (_) {
       _tracks = previousTracks;
+      _tracksReported = previousReported;
       notifyListeners();
     }
   }
@@ -1709,6 +1771,42 @@ class ItemDetailViewModel extends ChangeNotifier {
         rawData: reverted,
       );
       notifyListeners();
+    }
+  }
+
+  /// Reads the item again after its server artwork changed and takes only
+  /// the new image tags, so the page keeps its tracks, focus and scroll.
+  /// Nothing happens while the page is loading, or when the tags are the same.
+  Future<void> refreshArtwork() async {
+    final item = _item;
+    if (item == null || _isCardCopy || _state != ItemDetailState.ready) return;
+    final loads = _itemLoads;
+    final client = _client;
+    final user = client.userId;
+    try {
+      final data = await client.itemsApi.getItem(item.id);
+      // The page may have moved on, or patched the item in the meantime. A
+      // load started since then read the item later than this did.
+      final current = _item;
+      if (_isDisposed ||
+          loads != _itemLoads ||
+          current == null ||
+          current.id != item.id ||
+          current.serverId != item.serverId ||
+          !identical(client, _client) || client.userId != user ||
+          _state != ItemDetailState.ready) {
+        return;
+      }
+      final patched = withNewArtworkTags(current.rawData, data);
+      if (patched == null) return;
+      _item = AggregatedItem(
+        id: current.id,
+        serverId: current.serverId,
+        rawData: patched,
+      );
+      notifyListeners();
+    } catch (_) {
+      // The page keeps its current artwork; the next visit reads it again.
     }
   }
 

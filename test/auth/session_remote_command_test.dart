@@ -216,6 +216,8 @@ class _RecordingManager extends Fake implements PlaybackManager {
   @override
   Future<void> playItems(
     List<dynamic> items, {
+    QueueSource? source,
+    bool Function()? isRequestActive,
     int startIndex = 0,
     Duration startPosition = Duration.zero,
     int? audioStreamIndex,
@@ -230,6 +232,8 @@ class _RecordingManager extends Fake implements PlaybackManager {
     bool autoPlay = true,
     bool carryTrackSelections = false,
     bool stopCurrentAsFinished = false,
+    PlaylistPlaybackOrder? playlistOrder,
+    Object? playlistSessionOwner,
   }) async {
     calls.add('play');
     seeks.add(startPosition);

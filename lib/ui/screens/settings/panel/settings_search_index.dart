@@ -1268,6 +1268,13 @@ List<_SettingsSearchEntry> _buildSettingsSearchIndex({
         l10n.displayPlaylistsRows,
         subtitle: l10n.displayPlaylistsRowsSubtitle,
       ),
+    if (playlistsOnAnyServer)
+      rowToggles.leaf(
+        'pref_playlist_artwork_format',
+        l10n.playlistArtworkFormat,
+        subtitle: l10n.playlistArtworkFormatDescription,
+        keywords: ['playlist', 'artwork', 'poster', 'square', 'portrait'],
+      ),
     rowToggles.leaf(
       'pref_display_rewatch_row',
       'Display Rewatch Row',
@@ -1839,6 +1846,13 @@ List<_SettingsSearchEntry> _buildSettingsSearchIndex({
         l10n.playerTransportPosition,
         subtitle: l10n.playerTransportPositionDescription,
         keywords: ['docked', 'on screen', 'play button', 'center', 'controls'],
+      ),
+    if (OsdButton.queue.isOffered)
+      osdButtons.leaf(
+        UserPreferences.playerQueueScope.key,
+        l10n.playerQueueScope,
+        subtitle: l10n.playerQueueScopeDescription,
+        keywords: ['playlist', 'queue', 'always', 'player buttons'],
       ),
     quality.screen(keywords: ['bitrate', 'resolution', 'hdr', 'decoder']),
     quality.leaf('pref_max_bitrate', l10n.maxStreamingBitrate, keywords: [

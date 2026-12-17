@@ -79,6 +79,7 @@ class _FakeGameLibraryRegistry extends Fake implements GameLibraryRegistry {
 class _FakePlaybackManager extends Fake implements PlaybackManager {
   final played = <List<String>>[];
   final starts = <int>[];
+  final sources = <QueueSource?>[];
 
   @override
   final PlayerState state = PlayerState();
@@ -89,6 +90,8 @@ class _FakePlaybackManager extends Fake implements PlaybackManager {
   @override
   Future<void> playItems(
     List<dynamic> items, {
+    QueueSource? source,
+    bool Function()? isRequestActive,
     int startIndex = 0,
     Duration startPosition = Duration.zero,
     int? audioStreamIndex,
@@ -103,13 +106,21 @@ class _FakePlaybackManager extends Fake implements PlaybackManager {
     bool autoPlay = true,
     bool carryTrackSelections = false,
     bool stopCurrentAsFinished = false,
+    PlaylistPlaybackOrder? playlistOrder,
+    Object? playlistSessionOwner,
   }) async {
     played.add([for (final item in items) (item as AggregatedItem).id]);
     starts.add(startIndex);
+    sources.add(source);
   }
 }
 
-class _FakeClientFactory extends Fake implements MediaServerClientFactory {}
+class _FakeClientFactory extends Fake implements MediaServerClientFactory {
+  @override
+  MediaServerClient? getClientIfExists(String id) => GetIt.instance<MediaServerClient>();
+  @override
+  String serverIdOf(MediaServerClient client) => 'fixture-server';
+}
 
 class _FakeBackgroundService extends Fake implements BackgroundService {
   @override
@@ -813,6 +824,10 @@ void main() {
       await press(tester, LogicalKeyboardKey.enter);
       expect(playback.played.single, ['song-1', 'song-2']);
       expect(playback.starts.single, 1);
+      expect(playback.sources.single?.kind, QueueSourceKind.playlist);
+      final origin = playback.sources.single as PlaylistQueueOrigin;
+      expect(origin.playlistId, 'playlist-1');
+      expect(origin.name, 'Gym Rotation');
       expect(find.text('/player/audio'), findsOneWidget);
     });
 

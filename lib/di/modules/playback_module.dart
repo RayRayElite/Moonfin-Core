@@ -10,6 +10,8 @@ import 'package:playback_audiobookshelf/playback_audiobookshelf.dart';
 import 'package:server_core/server_core.dart';
 
 import '../../data/models/aggregated_item.dart';
+import '../../data/offline/connectivity_aware_media_server_client.dart';
+import '../../data/offline/offline_catalog.dart';
 import '../../data/repositories/offline_repository.dart';
 import '../../data/services/audiobook_bookmarks_service.dart';
 import '../../data/services/audiobook_notes_service.dart';
@@ -27,6 +29,13 @@ import '../../data/services/remove_watched_service.dart';
 import '../../data/services/user_data_sync.dart';
 import '../../playback/local_aware_player_service.dart';
 import '../../playback/local_first_media_stream_resolver.dart';
+import '../../playback/playlist_session_checkpoint.dart';
+import '../../playback/playlist_session_connection.dart';
+import '../../playback/playlist_session_playback.dart';
+import '../../playback/playlist_session_store.dart';
+import '../../playback/playlist_session_sync.dart';
+import '../../data/services/moonbase_endpoint.dart' show moonbaseOriginOf;
+import '../../playback/playlist_sync_transport.dart';
 
 import '../../playback/hdr_stream_capability.dart';
 import '../../playback/headless_session_bootstrap.dart';
@@ -723,6 +732,54 @@ void registerPlaybackModule() {
   };
 
   _getIt.registerSingleton<PlaybackManager>(manager);
+  _getIt.registerLazySingleton<PlaylistSessionPlayback>(() {
+    final factory = _getIt<MediaServerClientFactory>();
+    final store = PlaylistSessionStore(openPlaylistSessionConnection());
+    final transports = Expando<Map<String, PlaylistSyncTransport>>();
+    // Off until the user turns it on for an account; a server or account
+    // without playlist session support stays local-only.
+    final sync = PlaylistSessionSync(
+      store,
+      transportFor: (server, user) {
+        final client = factory.getClientIfExists(server);
+        if (client == null || client.userId != user) return null;
+        bool isCurrent() =>
+            identical(factory.getClientIfExists(server), client) &&
+            client.userId == user;
+        // Tie a transport to the Moonbase it was made for.
+        // once the target (or address) changes, its requests stop and a new
+        // transport is made, so nothing queued for one Moonbase is sent to another.
+        final origin = moonbaseOriginOf(client);
+        bool sameMoonbase() => moonbaseOriginOf(client) == origin;
+        return (transports[client] ??= {})['$user\u0000$origin'] ??=
+            DioPlaylistSyncTransport(
+              client,
+              isCurrent: () => isCurrent() && sameMoonbase(),
+            );
+      },
+      originFor: (server, user) {
+        final client = factory.getClientIfExists(server);
+        return client == null ? null : moonbaseOriginOf(client);
+      },
+      deviceName: _getIt<DeviceInfo>().name,
+    );
+    final playback = PlaylistSessionPlayback(
+      manager,
+      factory,
+      PlaylistSessionCheckpoint(store, sync: sync),
+      _getIt<OfflineCatalog>(),
+      _getIt<OfflineStreamResolver>(),
+    );
+    PlaylistSessionPlayback.built.value = playback;
+    return playback;
+  }, dispose: (sessions) {
+    if (PlaylistSessionPlayback.built.value == sessions) {
+      PlaylistSessionPlayback.built.value = null;
+    }
+    sessions.checkpoints.store.close();
+  });
+  manager.onPlaylistPlayback = (event, owner, position) =>
+      _getIt<PlaylistSessionPlayback>().capture(event, owner, position);
 
   _getIt.registerLazySingleton<OfflineStreamResolver>(
     () => OfflineStreamResolver(_getIt<OfflineRepository>()),
@@ -829,6 +886,10 @@ void setActiveStreamResolver(MediaServerClient client) {
   final resolver = LocalFirstMediaStreamResolver(
     inner: serverResolver,
     offline: _getIt<OfflineStreamResolver>(),
+    matchesOfflineServer: (id) {
+      final scoped = _getIt<MediaServerClientFactory>().getClientIfExists(id);
+      return scoped != null && identical(onlineClientOf(scoped), onlineClientOf(client));
+    },
     streamFromServer: () => _getIt<PlaybackManager>().streamsFromServer,
     restoreSubtitles: (itemId) async {
       if (_getIt.isRegistered<DownloadService>()) {

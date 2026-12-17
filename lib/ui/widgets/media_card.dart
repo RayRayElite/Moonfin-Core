@@ -57,6 +57,32 @@ class MediaCard extends StatefulWidget {
       ? 0
       : _CardImage._focusRingInset * focusScale;
 
+  /// How far the active theme's focus glow reaches past a focused card's ring.
+  ///
+  /// A theme with a glow paints a blurred shadow around the ring, and a grid
+  /// that clips at its top edge cuts it off unless that much more room is
+  /// left above the first line. [focusRingOutset] alone covers the ring, not
+  /// the glow, and the Moonfin theme has none.
+  static double get focusGlowReach {
+    if (PlatformDetection.useMobileUi) return 0;
+    var reach = 0.0;
+    for (final shadow in ThemeRegistry.active.borders.focusGlow) {
+      // The shadow is as tall as the ring box, so only what the blur, the
+      // spread and an upward offset add to it counts.
+      final up = shadow.blurRadius + shadow.spreadRadius - shadow.offset.dy;
+      if (up > reach) reach = up;
+    }
+    return reach * focusScale;
+  }
+
+  /// Room a clipping grid leaves above its first line for a focused card's
+  /// ring and glow, beyond the card's own growth. [glow] is false where the
+  /// grid draws its own focus effect (Neon Pulse), so only the ring counts.
+  static double gridTopClearance({required bool glow, double minimum = 18.0}) {
+    final needed = focusRingOutset + (glow ? focusGlowReach : 0.0);
+    return needed > minimum ? needed : minimum;
+  }
+
   /// The widest decode a card of this shape ever holds, in physical pixels.
   ///
   /// Public so a prefetch of a card's image uses the same cap the card does.

@@ -46,15 +46,24 @@ class OfflineStreamResolver {
 
   OfflineStreamResolver(this._offlineRepo);
 
-  Future<OfflineStreamResult?> resolve(String itemId) async {
-    final item = await _offlineRepo.getItem(itemId);
+  Future<OfflineStreamResult?> resolve(
+    String itemId, {
+    bool Function(String serverId)? matchesServer,
+  }) async {
+    final rows = matchesServer == null
+        ? null
+        : await _offlineRepo.getItemsWithId(itemId);
+    final item = rows == null
+        ? await _offlineRepo.getItem(itemId)
+        : rows.where((row) =>
+            matchesServer!(row.serverId) && row.downloadStatus == 2).firstOrNull;
     if (item == null || item.downloadStatus != 2 || item.localFilePath == null) {
       return null;
     }
 
     final file = File(item.localFilePath!);
     if (!await file.exists()) {
-      await _offlineRepo.updateDownloadStatus(itemId, 3, error: 'File not found');
+      await _offlineRepo.markDownloadFileMissing(item);
       return null;
     }
 

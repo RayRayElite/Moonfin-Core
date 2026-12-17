@@ -92,6 +92,9 @@ enum AppleTvClickpadSeekMode {
       };
 }
 
+/// Scope of the existing Playback queue player button.
+enum PlayerQueueScope { playlistOnly, always }
+
 /// Where the play, skip and seek buttons sit on phones, tablets and desktop.
 /// TVs always dock them, since the remote walks the bottom row.
 enum PlayerTransportPosition {
@@ -186,6 +189,18 @@ enum FavoritesViewStyle {
   home,
   library,
 }
+
+/// The shape playlist artwork is drawn in. Square is the usual playlist
+/// collage; Portrait keeps a 2:3 poster whole.
+enum PlaylistArtworkFormat {
+  square,
+  portrait;
+
+  double get aspectRatio => this == portrait ? 2 / 3 : 1;
+}
+
+/// One playlist's artwork shape: the library-wide default, or its own.
+enum PlaylistArtworkChoice { inherit, square, portrait }
 
 enum HomeRowsStyle {
   v1,
@@ -572,6 +587,7 @@ enum HomeSectionType {
   resume('resume'),
   resumeAudio('resumeaudio'),
   resumeBook('resumebook'),
+  continuePlaylists('continueplaylists'),
   activeRecordings('activerecordings'),
   nextUp('nextup'),
   playlists('playlists'),

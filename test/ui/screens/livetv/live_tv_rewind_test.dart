@@ -105,6 +105,8 @@ class _Manager extends PlaybackManager {
   @override
   Future<void> playItems(
     List<dynamic> items, {
+    QueueSource? source,
+    bool Function()? isRequestActive,
     int startIndex = 0,
     Duration startPosition = Duration.zero,
     int? audioStreamIndex,
@@ -119,6 +121,8 @@ class _Manager extends PlaybackManager {
     bool autoPlay = true,
     bool carryTrackSelections = false,
     bool stopCurrentAsFinished = false,
+    PlaylistPlaybackOrder? playlistOrder,
+    Object? playlistSessionOwner,
   }) async {
     final id = (items.first as AggregatedItem).id;
     playedChannelIds.add(id);

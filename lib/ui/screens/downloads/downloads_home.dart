@@ -6,6 +6,7 @@ import '../../../data/database/offline_database.dart';
 import '../../../data/providers/offline_providers.dart';
 import '../../../di/providers.dart';
 import '../../../l10n/app_localizations.dart';
+import '../../navigation/saved_playlist_playback.dart';
 import '../../../preference/user_preferences.dart';
 import '../../../util/accent_folding.dart';
 import '../../../util/download_grouping.dart';
@@ -567,7 +568,9 @@ class _DownloadsHomeState extends ConsumerState<DownloadsHome> {
   /// The earliest saved episode nobody has started, falling back to the first
   /// one so the action always does something.
   DownloadedItem _nextUnwatched(DownloadGroup group) => group.items.firstWhere(
-    (item) => item.playbackPositionTicks == 0,
+    (item) =>
+        item.playbackPositionTicks == 0 &&
+        (item.parsedMetadata['UserData'] as Map?)?['Played'] != true,
     orElse: () => group.first,
   );
 
@@ -576,6 +579,11 @@ class _DownloadsHomeState extends ConsumerState<DownloadsHome> {
       context,
       title: l10n.savedMedia,
       actions: [
+        SavedMediaAction(
+          icon: Icons.history,
+          label: l10n.continuePlaylists,
+          onSelect: () => showSavedPlaylistPlayback(context),
+        ),
         SavedMediaAction(
           icon: Icons.sort,
           label: l10n.sortBy,

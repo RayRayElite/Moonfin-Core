@@ -128,6 +128,7 @@ import '../detail/playlist_sort_filter_bar.dart';
 import '../playback/osd_buttons.dart';
 import '../watch_party/watch_together_route.dart';
 import '../../../watch_party/silo_watch_party_manager.dart';
+import '../../navigation/saved_playlist_playback.dart' show openPlaylistSyncSettings, playlistSyncOffered;
 
 part 'panel/settings_panel_infra.dart';
 part 'panel/settings_search_field.dart';
@@ -174,6 +175,9 @@ Widget watchPartySettingsScreenForTesting() => const _SyncPlaySettingsScreen();
 
 @visibleForTesting
 Widget playerSettingsScreenForTesting() => const _VideoPlaybackScreen();
+
+@visibleForTesting
+Widget queueButtonSettingsScreenForTesting() => const _OsdButtonsScreen();
 
 bool get _showThemeEditorEntry =>
     PlatformDetection.isWeb && webRuntimeConfig.pluginMode;

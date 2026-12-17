@@ -147,6 +147,12 @@ class PlexItemsApi implements ItemsApi {
         (genreIds ?? const []).any((id) => _genreKey(id) == null) ||
         (filters ?? const []).any((f) => !_filters.containsKey(f));
     if (unsupported) return plexItemsResult([]);
+    if (parentId == plexPlaylistsViewId &&
+        includeItemTypes != null &&
+        includeItemTypes.isNotEmpty &&
+        !includeItemTypes.contains('Playlist')) {
+      return plexItemsResult([]);
+    }
 
     if (ids != null && ids.isNotEmpty) {
       final container = await plexContainer(
@@ -205,7 +211,8 @@ class PlexItemsApi implements ItemsApi {
     final sectionKey = _sectionKey(parent);
     final String path;
     // Playlists sit outside the libraries, filed by where their items live.
-    if (includeItemTypes?.singleOrNull == 'Playlist') {
+    if (parent == plexPlaylistsViewId ||
+        includeItemTypes?.singleOrNull == 'Playlist') {
       path = '/playlists';
     } else if (parent == null) {
       if (types.isEmpty) return plexItemsResult([]);
@@ -381,6 +388,7 @@ class PlexItemsApi implements ItemsApi {
     String? mediaSourceId,
     String? fields,
   }) async {
+    if (itemId == plexPlaylistsViewId) return plexPlaylistsView();
     final sectionKey = _sectionKey(itemId);
     if (sectionKey != null) {
       final sections = await plexContainer(_dio, '/library/sections');
@@ -673,11 +681,11 @@ class PlexItemsApi implements ItemsApi {
       '/playlists/$playlistId/items',
       _paging(startIndex, limit),
     );
-    return plexItemsResult(
-      _items(container['Metadata']),
-      total: container['totalSize'] as int?,
-      startIndex: startIndex ?? 0,
-    );
+    return {
+      'Items': _items(container['Metadata']),
+      if (container['totalSize'] case final int total) 'TotalRecordCount': total,
+      'StartIndex': startIndex ?? 0,
+    };
   }
 
   @override

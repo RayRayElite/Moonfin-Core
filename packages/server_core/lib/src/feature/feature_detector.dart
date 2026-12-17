@@ -108,6 +108,10 @@ class FeatureDetector {
   /// wouldn't stick there. Every Silo library gets a Latest row.
   bool get supportsLatestItemsExcludes => !_isSilo;
 
+  /// Whether an item's artwork can be removed. Plex can only pick another
+  /// image, never delete one or go back to its own.
+  bool get supportsArtworkRemoval => !_isPlex;
+
   /// Personal likes and dislikes. Plex has none, and its own rating already
   /// stands in for favorites. Audiobookshelf has no ratings at all.
   bool get supportsPersonalRatings => !_isPlex && !_isAbs;

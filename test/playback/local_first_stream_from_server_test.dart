@@ -47,7 +47,7 @@ class _RenewingServerResolver extends _ServerResolver
 
 class _Downloads extends Fake implements OfflineStreamResolver {
   @override
-  Future<OfflineStreamResult?> resolve(String itemId) async =>
+  Future<OfflineStreamResult?> resolve(String itemId, {bool Function(String)? matchesServer}) async =>
       const OfflineStreamResult(
         url: '/downloads/movie.mp4',
         mediaStreams: [],

@@ -2876,6 +2876,74 @@
       }
     }
   },
+  "queueEditSessionOnly": "Edits affect this playback queue, not your saved playlist.",
+  "@queueEditSessionOnly": {"description": "Hint shown in live playback queue edit mode; no saved server playlist is changed"},
+  "queueEditShuffleHint": "Shuffled moves affect only the shuffled order. Turning shuffle off restores the edited unshuffled order.",
+  "@queueEditShuffleHint": {"description": "Explains the restoration policy for live queue moves while shuffle is enabled; removals persist"},
+  "queueCurrentCannotRemove": "The playing item cannot be removed",
+  "@queueCurrentCannotRemove": {"description": "Disabled removal action for the currently playing queue occurrence; moving it is allowed"},
+  "queueEntryActions": "Queue entry actions",
+  "@queueEntryActions": {"description": "Tooltip and accessible label for the live queue occurrence move/remove menu"},
+  "queueDragToMove": "Drag to move",
+  "@queueDragToMove": {"description": "Tooltip for the live playback queue reorder handle in Edit mode"},
+  "queueJumpToPosition": "Jump to position",
+  "@queueJumpToPosition": {"description": "Scroll to an absolute position in the live playback queue without changing playback"},
+  "queuePositionChanged": "The queue changed. Close and reopen this action.",
+  "@queuePositionChanged": {"description": "A position dialog must be reopened after the live queue changes"},
+  "queueSearchMatches": "{matches} of {total} matches",
+  "@queueSearchMatches": {"description": "Number of filtered live queue occurrences", "placeholders": {"matches": {"type": "int"}, "total": {"type": "int"}}},
+  "queueFilteredDragHint": "Clear search to drag items. Move actions use the full queue order.",
+  "@queueFilteredDragHint": {"description": "Explains live queue editing while search results are filtered"},
+  "queueJumpToCurrent": "Jump to current item",
+  "@queueJumpToCurrent": {
+    "description": "Action in the playback queue that scrolls to the active queue occurrence without changing playback"
+  },
+  "queueRepeatOff": "Repeat: off",
+  "@queueRepeatOff": {
+    "description": "Playback queue repeat control tooltip when repeat is disabled; activating cycles to repeat all"
+  },
+  "queueRepeatAll": "Repeat: all",
+  "@queueRepeatAll": {
+    "description": "Playback queue repeat control tooltip when the whole queue repeats; activating cycles to repeat one"
+  },
+  "queueRepeatOne": "Repeat: one",
+  "@queueRepeatOne": {
+    "description": "Playback queue repeat control tooltip when the current item repeats; activating turns repeat off"
+  },
+  "queueReadOnlyCoordinated": "Group playback controls this queue. You can browse, but cannot change it.",
+  "@queueReadOnlyCoordinated": {
+    "description": "Read-only video queue explanation during SyncPlay or watch-party coordinated playback"
+  },
+  "queueReadOnlyRemote": "Playback is controlled on another device. This queue is read-only.",
+  "@queueReadOnlyRemote": {
+    "description": "Read-only video queue explanation when casting owns playback transport"
+  },
+  "queueReadOnlyOffline": "Queue controls are unavailable for this offline playback.",
+  "@queueReadOnlyOffline": {
+    "description": "Explains read-only queue controls for unsupported raw offline playback; not a general restriction on downloaded library media"
+  },
+  "playerQueue": "Playback queue",
+  "playerQueueScope": "Playback queue visibility",
+  "@playerQueueScope": {
+    "description": "Title of the video player playback queue visibility setting under Player Buttons"
+  },
+  "playerQueueScopeDescription": "Choose when the Playback queue button is available. Its Player Buttons toggle must also be enabled.",
+  "@playerQueueScopeDescription": {
+    "description": "Help text explaining when the playback queue button is available and that its Player Buttons toggle must also be enabled"
+  },
+  "playerQueuePlaylistOnly": "Playlist playback only",
+  "@playerQueuePlaylistOnly": {
+    "description": "Default playback queue visibility option: show the video player queue button only during playlist playback"
+  },
+  "playerQueueAlways": "Always show when a queue is available",
+  "@playerQueueAlways": {
+    "description": "Playback queue visibility option: show the video player queue button whenever a usable queue is available, including non-playlist playback"
+  },
+  "@playerQueue": {"description": "Video player control and dialog title for the active playback queue"},
+  "playerPreviousQueueItem": "Previous queue item",
+  "@playerPreviousQueueItem": {"description": "Go to the previous queued media item, not a chapter"},
+  "playerNextQueueItem": "Next queue item",
+  "@playerNextQueueItem": {"description": "Go to the next queued media item, not a chapter"},
   "queueIsEmpty": "Queue is empty",
   "@queueIsEmpty": {
     "description": "Empty state text for playback queue"
@@ -7106,6 +7174,66 @@
   "continueWatching": "Continue Watching",
   "@continueWatching": {
     "description": "Home section: continue watching"
+  },
+  "continuePlaylists": "Continue Playlists",
+  "@continuePlaylists": {
+    "description": "Home section and playlist library section listing saved playlist sessions that can be resumed"
+  },
+  "playlistSessionPosition": "{position} of {total}",
+  "@playlistSessionPosition": {
+    "description": "Where a saved playlist session is in its queue, for example 3 of 120",
+    "placeholders": {
+      "position": {"type": "int"},
+      "total": {"type": "int"}
+    }
+  },
+  "playlistUnavailable": "Playlist unavailable",
+  "@playlistUnavailable": {
+    "description": "Shown on a saved playlist session whose playlist no longer exists on the server"
+  },
+  "playlistSessionOffline": "Offline",
+  "@playlistSessionOffline": {
+    "description": "Shown on a saved playlist session card while the server cannot be reached"
+  },
+  "playlistSessionRuntime": "Session {total} · {left} left",
+  "@playlistSessionRuntime": {
+    "description": "How long a saved playlist session runs and how much of its queue is left, for example Session 41h 20m · 12h 5m left",
+    "placeholders": {
+      "total": {"type": "String"},
+      "left": {"type": "String"}
+    }
+  },
+  "playlistSessionUnknownDurations": "{count, plural, =1{1 item without a duration} other{{count} items without a duration}}",
+  "@playlistSessionUnknownDurations": {
+    "description": "Items in a saved playlist session whose length is unknown and not counted in its durations",
+    "placeholders": {
+      "count": {"type": "int"}
+    }
+  },
+  "playlistDurationDaysHours": "{days}d {hours}h",
+  "@playlistDurationDaysHours": {
+    "description": "A long duration in days and hours, for example 2d 5h",
+    "placeholders": {"days": {"type": "int"}, "hours": {"type": "int"}}
+  },
+  "playlistDurationDays": "{days}d",
+  "@playlistDurationDays": {
+    "description": "A long duration in whole days, for example 3d",
+    "placeholders": {"days": {"type": "int"}}
+  },
+  "playlistDurationHoursMinutes": "{hours}h {minutes}m",
+  "@playlistDurationHoursMinutes": {
+    "description": "A duration in hours and minutes, for example 12h 5m",
+    "placeholders": {"hours": {"type": "int"}, "minutes": {"type": "int"}}
+  },
+  "playlistDurationHours": "{hours}h",
+  "@playlistDurationHours": {
+    "description": "A duration in whole hours, for example 4h",
+    "placeholders": {"hours": {"type": "int"}}
+  },
+  "playlistDurationMinutes": "{minutes}m",
+  "@playlistDurationMinutes": {
+    "description": "A duration under an hour, for example 45m",
+    "placeholders": {"minutes": {"type": "int"}}
   },
   "resumeAudio": "Resume Audio",
   "@resumeAudio": {
@@ -14026,6 +14154,37 @@
   "autoHdrSwitching": "Auto HDR Switching",
   "autoHdrSwitchingDescription": "Automatically enable HDR for HDR video playback and restore display mode on exit.",
   "whenFullscreen": "When fullscreen",
+  "playlistArtworkFormat": "Playlist Artwork Format",
+  "@playlistArtworkFormat": {
+    "description": "Setting for the shape playlist artwork is drawn in, square or portrait"
+  },
+  "playlistArtworkFormatDescription": "The shape of playlist artwork on Home, in the playlist library and on playlist pages. Any playlist can choose its own from its options menu.",
+  "@playlistArtworkFormatDescription": {
+    "description": "Explains the Playlist Artwork Format setting"
+  },
+  "playlistArtworkAction": "Artwork Format",
+  "@playlistArtworkAction": {
+    "description": "Menu action that picks the artwork shape for one playlist"
+  },
+  "playlistArtworkSquare": "Square",
+  "@playlistArtworkSquare": {
+    "description": "Square 1:1 playlist artwork"
+  },
+  "playlistArtworkPortrait": "Portrait",
+  "@playlistArtworkPortrait": {
+    "description": "Portrait 2:3 playlist artwork"
+  },
+  "playlistArtworkInherit": "Library Default ({format})",
+  "@playlistArtworkInherit": {
+    "description": "Choice that makes one playlist follow the library-wide artwork shape, naming that shape, for example Library Default (Square)",
+    "placeholders": {
+      "format": {"type": "String"}
+    }
+  },
+  "artworkRemovalUnsupported": "This server can't remove artwork. Choose another image instead.",
+  "@artworkRemovalUnsupported": {
+    "description": "Shown when the server (Plex) cannot delete an item's artwork"
+  },
   "changeArtwork": "Change Artwork",
   "missing": "Missing",
   "clearAllArtworkButton": "Clear all artwork?",
@@ -18833,5 +18992,196 @@
   "originalTitleModeParentheses": "Show in Parentheses",
   "@originalTitleModeParentheses": {
     "description": "Option label to append the original title in parentheses after the localized title"
+  },
+  "playlistSyncTitle": "Sync playlist sessions",
+  "@playlistSyncTitle": {
+    "description": "Setting that keeps saved playlist sessions in step across this account's devices"
+  },
+  "playlistSyncDescription": "Pick up a playlist on another device where you left off. Uses this server's Moonbase; nothing is shared with other accounts.",
+  "@playlistSyncDescription": {
+    "description": "Explains playlist session sync under its setting"
+  },
+  "playlistSyncUnsupported": "This server's Moonbase can't sync playlist sessions. They stay on this device.",
+  "@playlistSyncUnsupported": {
+    "description": "Shown when the server lacks playlist session sync"
+  },
+  "playlistSyncIdentityChanged": "Sync was turned off because this server now signs in as a different account. Sessions stay on this device.",
+  "@playlistSyncIdentityChanged": {
+    "description": "Shown when the verified account behind a sign-in changed"
+  },
+  "playlistSyncImport": "Add this device's sessions",
+  "@playlistSyncImport": {
+    "description": "Action that uploads playlist sessions saved only on this device"
+  },
+  "playlistSyncImported": "Added {count}. {conflicts} already synced from another device stayed as they were.",
+  "@playlistSyncImported": {
+    "description": "Result of adding this device's sessions to sync",
+    "placeholders": {
+      "count": {"type": "int"},
+      "conflicts": {"type": "int"}
+    }
+  },
+  "playlistSyncClear": "Clear synced sessions",
+  "@playlistSyncClear": {
+    "description": "Action that deletes this account's synced playlist sessions"
+  },
+  "playlistSyncClearConfirm": "Remove every synced playlist session for this account? Sessions saved on this device stay here.",
+  "@playlistSyncClearConfirm": {
+    "description": "Confirmation before clearing synced playlist sessions"
+  },
+  "playlistSyncCleared": "Synced sessions cleared",
+  "@playlistSyncCleared": {
+    "description": "Shown after clearing synced playlist sessions"
+  },
+  "playlistSyncStatusSynced": "Synced",
+  "@playlistSyncStatusSynced": {
+    "description": "A saved playlist session that matches the synced one"
+  },
+  "playlistSyncStatusPending": "Waiting to sync",
+  "@playlistSyncStatusPending": {
+    "description": "A saved playlist session whose progress has not reached the server yet"
+  },
+  "playlistSyncStatusLocalOnly": "On this device only",
+  "@playlistSyncStatusLocalOnly": {
+    "description": "A saved playlist session that is not synced"
+  },
+  "playlistSyncStatusRemote": "Continued on {device}",
+  "@playlistSyncStatusRemote": {
+    "description": "A playlist session another device has played further",
+    "placeholders": {
+      "device": {"type": "String"}
+    }
+  },
+  "playlistSyncStatusPlayingElsewhere": "Playing on {device}",
+  "@playlistSyncStatusPlayingElsewhere": {
+    "description": "A playlist session another device is playing now",
+    "placeholders": {
+      "device": {"type": "String"}
+    }
+  },
+  "playlistSyncStatusConflict": "Different progress on {device}",
+  "@playlistSyncStatusConflict": {
+    "description": "This device and another device both moved on in a playlist session",
+    "placeholders": {
+      "device": {"type": "String"}
+    }
+  },
+  "playlistSyncStatusEnded": "Finished or dismissed on {device}",
+  "@playlistSyncStatusEnded": {
+    "description": "A playlist session that ended on another device while this one has its own progress",
+    "placeholders": {
+      "device": {"type": "String"}
+    }
+  },
+  "playlistSyncStatusTooLarge": "Too large to sync; kept on this device",
+  "@playlistSyncStatusTooLarge": {
+    "description": "A playlist session over the server's sync limits"
+  },
+  "playlistSyncTakeOverTitle": "Playing on {device}",
+  "@playlistSyncTakeOverTitle": {
+    "description": "Title when resuming a playlist session another device is playing",
+    "placeholders": {
+      "device": {"type": "String"}
+    }
+  },
+  "playlistSyncTakeOverBody": "Continue here instead? {device} can keep playing, but it stops saving progress for this session.",
+  "@playlistSyncTakeOverBody": {
+    "description": "Explains taking over a playlist session from another device",
+    "placeholders": {
+      "device": {"type": "String"}
+    }
+  },
+  "playlistSyncTakeOver": "Continue here",
+  "@playlistSyncTakeOver": {
+    "description": "Button that takes over a playlist session from another device"
+  },
+  "playlistSyncConflictTitle": "Which progress?",
+  "@playlistSyncConflictTitle": {
+    "description": "Title when this device and another have different progress in a playlist session"
+  },
+  "playlistSyncUseRemote": "Continue from {device}",
+  "@playlistSyncUseRemote": {
+    "description": "Resume the progress another device saved",
+    "placeholders": {
+      "device": {"type": "String"}
+    }
+  },
+  "playlistSyncUseLocal": "Keep this device's progress",
+  "@playlistSyncUseLocal": {
+    "description": "Resume this device's own progress and make it the synced one"
+  },
+  "playlistSyncTakeoverFailedElsewhere": "Couldn't take over syncing. Playing on this device only; the synced session stays on {device}.",
+  "@playlistSyncTakeoverFailedElsewhere": {
+    "description": "Shown when taking over a playlist session from another device could not be completed: playback continues here without syncing",
+    "placeholders": {
+      "device": {"type": "String"}
+    }
+  },
+  "playlistSyncTakeoverFailedGeneric": "Couldn't take over syncing. Playing on this device only.",
+  "@playlistSyncTakeoverFailedGeneric": {
+    "description": "Shown when taking over a playlist session could not be completed and no other device is known to hold it: playback continues here without syncing"
+  },
+  "playlistSyncHeldElsewhere": "Playing on this device only. {device} is still playing this session, so it stays synced there.",
+  "@playlistSyncHeldElsewhere": {
+    "description": "Shown when playback started here could not sync because another device is playing the same playlist session: playback continues here without syncing and the session stays with that device",
+    "placeholders": {
+      "device": {"type": "String"}
+    }
+  },
+  "playlistSyncHeldElsewhereGeneric": "Playing on this device only. Another device is still playing this session, so it stays synced there.",
+  "@playlistSyncHeldElsewhereGeneric": {
+    "description": "Shown when playback started here could not sync because another device is playing the same playlist session and its name is unknown"
+  },
+  "playlistSyncTakeoverFailedEnded": "Couldn't take over syncing: the session was finished, dismissed or removed. Playing on this device only.",
+  "@playlistSyncTakeoverFailedEnded": {
+    "description": "Shown when a playlist session ended or was removed before this device could take it over: playback continues here without syncing"
+  },
+  "playlistSyncEndedTitle": "Ended on {device}",
+  "@playlistSyncEndedTitle": {
+    "description": "Title when a playlist session was finished or dismissed on another device",
+    "placeholders": {
+      "device": {"type": "String"}
+    }
+  },
+  "playlistSyncEndedBody": "This device still has its own progress. Resume it here, or remove it from this device.",
+  "@playlistSyncEndedBody": {
+    "description": "Explains the choices for a session ended on another device"
+  },
+  "playlistSyncRemoveHere": "Remove from this device",
+  "@playlistSyncRemoveHere": {
+    "description": "Removes this device's own copy of a playlist session that ended elsewhere"
+  },
+  "playlistSyncDismissElsewhere": "{device} is playing this now. Dismiss it on every device?",
+  "@playlistSyncDismissElsewhere": {
+    "description": "Confirmation before dismissing a session another device is playing",
+    "placeholders": {
+      "device": {"type": "String"}
+    }
+  },
+  "playlistSyncLastSynced": "Last synced {time}",
+  "@playlistSyncLastSynced": {
+    "description": "When Moonbase last answered for playlist session sync",
+    "placeholders": {
+      "time": {"type": "String"}
+    }
+  },
+  "playlistSyncNeverSynced": "Not synced yet",
+  "@playlistSyncNeverSynced": {
+    "description": "Shown when playlist session sync is on but Moonbase hasn't answered yet"
+  },
+  "playlistSyncWaiting": "{count, plural, =1{1 change waiting to sync} other{{count} changes waiting to sync}}",
+  "@playlistSyncWaiting": {
+    "description": "How many playlist sessions have changes not yet on Moonbase",
+    "placeholders": {
+      "count": {"type": "int"}
+    }
+  },
+  "playlistSyncUnavailable": "Moonbase couldn't be reached, so nothing changed. Try again when the server is online.",
+  "@playlistSyncUnavailable": {
+    "description": "Turning playlist session sync on failed because Moonbase didn't answer"
+  },
+  "playlistSyncSignInRefused": "Moonbase didn't accept this sign-in, so sync is paused. Sign in to the server again to resume it.",
+  "@playlistSyncSignInRefused": {
+    "description": "Playlist session sync is paused because Moonbase refused the sign-in"
   }
 }

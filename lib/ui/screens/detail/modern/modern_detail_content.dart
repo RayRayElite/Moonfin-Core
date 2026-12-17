@@ -1,6 +1,8 @@
 import 'dart:async';
 import 'dart:math' show Random;
 import 'dart:ui' show ImageFilter;
+
+import '../../../../playback/queue_source.dart';
 import 'package:collection/collection.dart';
 import '../../../widgets/offline_aware_image.dart';
 import '../../../widgets/anime_marker_badge.dart';
@@ -25,6 +27,8 @@ import '../../../../preference/user_preferences.dart';
 import '../../../../preference/preference_constants.dart';
 import '../upcoming_episode_badge.dart';
 import '../../../../util/date_format_util.dart';
+import '../../../../util/playlist_artwork.dart';
+import '../../../../util/playlist_duration.dart';
 import '../../../../util/seerr_credits.dart';
 import '../../../../util/detail_playback_info.dart';
 import '../../../../util/detail_track_highlight.dart';
@@ -73,6 +77,8 @@ import '../item_detail_screen.dart'
         DetailEpisodeCard,
         DetailSimilarRow,
         DetailTrackList,
+        PlaylistTrackSliver,
+        PlaylistTrackSliverState,
         ExpandableBiography,
         selectedMediaSourceForItem,
         PersonDates,
@@ -227,6 +233,7 @@ class _ModernDetailContentState extends State<ModernDetailContent> {
   String? _tmdbStudiosItemId;
 
   final Map<String, FocusNode> _trackFocusNodes = {};
+  final _playlistRows = GlobalKey<PlaylistTrackSliverState>();
   final List<FocusNode> _tabFocusNodes = [];
   final FocusNode _upNextFocusNode = FocusNode(debugLabel: 'modernUpNext');
   final FocusNode _actionRowRightFocusNode = FocusNode(debugLabel: 'actionRowRight');
@@ -259,16 +266,17 @@ class _ModernDetailContentState extends State<ModernDetailContent> {
 
   List<AggregatedItem> get _displayedPlaylistTracks {
     if (_vm.item?.type != 'Playlist') return _vm.tracks;
-    return sortAndFilterPlaylistTracks(
-      tracks: _vm.tracks,
+    return _playlistView(_vm.tracks);
+  }
+
+  PlaylistTrackView get _playlistView => playlistTrackView(
       sortBy: _playlistSortBy,
       sortDirection: _playlistSortDirection,
       playedFilter: _playlistPlayedFilter,
       favoriteOnly: _playlistFavoriteFilter,
       mediaTypeFilter: _playlistMediaTypeFilter,
       randomSeed: _playlistRandomSeed,
-    );
-  }
+  );
   final FocusNode _moviesFirstFocusNode = FocusNode(debugLabel: 'moviesFirst');
   final FocusNode _seriesFirstFocusNode = FocusNode(debugLabel: 'seriesFirst');
   final FocusNode _otherFirstFocusNode = FocusNode(debugLabel: 'otherFirst');
@@ -833,10 +841,12 @@ class _ModernDetailContentState extends State<ModernDetailContent> {
   FocusNode? _tabBarDownTarget(List<_ModernTab> tabs) =>
       tabs.isEmpty ? null : _tabNode(_selectedTab >= 0 ? _selectedTab : 0);
 
-  // Moves D-pad focus into the first track of the track list, using the same
-  // focus node the DetailTrackList attaches to that row. Returns false when
-  // that row isn't on screen.
+  // A lazy playlist can reveal the first row before transferring focus. The
+  // non-virtualized fallback can only focus a row that is already attached.
   bool _focusFirstTrack([List<AggregatedItem>? tracksOverride]) {
+    if (tracksOverride == null && _playlistRows.currentState?.focusFirst() == true) {
+      return true;
+    }
     final list = tracksOverride ?? _vm.tracks;
     if (list.isEmpty) return false;
     final firstTrack = list.first;
@@ -3906,35 +3916,7 @@ class _ModernDetailContentState extends State<ModernDetailContent> {
       contentWidget = listWidget;
     }
 
-    return Focus(
-      canRequestFocus: false,
-      onFocusChange: (focused) {
-        if (focused && mounted) {
-          widget.onToggleNavbar?.call(false);
-        } else if (!focused && mounted) {
-          widget.onToggleNavbar?.call(true);
-        }
-      },
-      onKeyEvent: (node, event) {
-        if (item.type == 'Playlist' || item.type == 'MusicAlbum') {
-          return KeyEventResult.ignored;
-        }
-        if (event is KeyDownEvent && event.logicalKey == LogicalKeyboardKey.arrowUp) {
-          _focusSelectedTab();
-          return KeyEventResult.handled;
-        }
-        return KeyEventResult.ignored;
-      },
-      child: (item.type == 'Playlist' || item.type == 'MusicAlbum')
-          ? Align(
-              alignment: Alignment.topLeft,
-              child: ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: 800),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    if (isPlaylist) ...[
-                      Padding(
+    final toolbar = isPlaylist ? Padding(
                         padding: const EdgeInsets.only(bottom: 12.0),
                         child: PlaylistSortFilterBar(
                           sortBy: _playlistSortBy,
@@ -3977,6 +3959,7 @@ class _ModernDetailContentState extends State<ModernDetailContent> {
                           onSortArrowUp: () =>
                               widget.initialFocusNode?.requestFocus(),
                           onSortArrowDown: () {
+                            if (_playlistRows.currentState?.focusFirst() == true) return;
                             if (displayedTracks.isNotEmpty) {
                               final first = displayedTracks.first;
                               final rawId =
@@ -3998,6 +3981,7 @@ class _ModernDetailContentState extends State<ModernDetailContent> {
                           onFilterArrowUp: () =>
                               widget.initialFocusNode?.requestFocus(),
                           onFilterArrowDown: () {
+                            if (_playlistRows.currentState?.focusFirst() == true) return;
                             if (displayedTracks.isNotEmpty) {
                               final first = displayedTracks.first;
                               final rawId =
@@ -4014,20 +3998,65 @@ class _ModernDetailContentState extends State<ModernDetailContent> {
                             }
                           },
                         ),
-                      ),
-                    ],
-                    contentWidget,
-                  ],
-                ),
+                      ) : null;
+    // Keep the same viewport and toolbar mounted when a filter matches no rows.
+    final lazy = listWidget.canUsePlaylistSliver;
+    final content = lazy
+        ? SliverLayoutBuilder(
+            builder: (context, constraints) => SliverPadding(
+              padding: EdgeInsets.only(
+                right: (constraints.crossAxisExtent - 800).clamp(0.0, double.infinity),
               ),
-            )
-          : listWidget,
+              sliver: SliverMainAxisGroup(slivers: [
+                if (toolbar != null) SliverToBoxAdapter(child: toolbar),
+                if (displayedTracks.isEmpty)
+                  SliverToBoxAdapter(child: contentWidget)
+                else
+                  PlaylistTrackSliver(key: _playlistRows, list: listWidget),
+              ]),
+            ),
+          )
+        : (isPlaylist || item.type == 'MusicAlbum')
+            ? Align(
+                alignment: Alignment.topLeft,
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 800),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [?toolbar, contentWidget],
+                  ),
+                ),
+              )
+            : listWidget;
+    final focused = Focus(
+      includeSemantics: !lazy,
+      canRequestFocus: false,
+      onFocusChange: (focused) {
+        if (focused && mounted) {
+          widget.onToggleNavbar?.call(false);
+        } else if (!focused && mounted) {
+          widget.onToggleNavbar?.call(true);
+        }
+      },
+      onKeyEvent: (node, event) {
+        if (item.type == 'Playlist' || item.type == 'MusicAlbum') {
+          return KeyEventResult.ignored;
+        }
+        if (event is KeyDownEvent && event.logicalKey == LogicalKeyboardKey.arrowUp) {
+          _focusSelectedTab();
+          return KeyEventResult.handled;
+        }
+        return KeyEventResult.ignored;
+      },
+      child: content,
     );
+    return lazy ? _ModernPlaylistSliver(child: focused) : focused;
   }
 
   Future<void> _playTrack(BuildContext context, int index, [List<AggregatedItem>? tracksOverride]) async {
     final manager = GetIt.instance<PlaybackManager>();
     final tracks = tracksOverride ?? _vm.tracks;
+    final source = queueSourceFor(_vm.item);
     final isAudio = tracks.every(_isAudioItem);
     await launchPlayerWhilePreparing(
       context,
@@ -4038,7 +4067,12 @@ class _ModernDetailContentState extends State<ModernDetailContent> {
       startPlayback: (launchSession) async {
         await runPlaybackStart(
           launchSession,
-          () => manager.playItems(tracks, startIndex: index),
+          () => manager.playItems(
+            tracks,
+            startIndex: index,
+            source: source,
+            isRequestActive: () => launchSession?.isActive ?? true,
+          ),
         );
         return true;
       },
@@ -4294,14 +4328,18 @@ class _ModernDetailContentState extends State<ModernDetailContent> {
       final l10n = AppLocalizations.of(context);
       final coverUrl = _imageUrl(item);
       final isBookLayout = isAudiobookOrBook || item.type == 'Book';
-      final coverImage = Container(
-        width: 180,
+      final isPlaylist = item.type == 'Playlist';
+      // A playlist keeps the cover's height and gives the artwork inside the
+      // border the shape chosen for it, showing the whole artwork.
+      const coverBorder = 2.0;
+      Widget cover(double aspect) => Container(
+        width: (180 - 2 * coverBorder) * aspect + 2 * coverBorder,
         height: isBookLayout ? 240 : 180,
         decoration: BoxDecoration(
           borderRadius: AppRadius.circular(12),
           border: Border.all(
             color: AppColorScheme.onSurface.withValues(alpha: 0.18),
-            width: 2.0,
+            width: coverBorder,
           ),
           boxShadow: [
             BoxShadow(
@@ -4314,9 +4352,15 @@ class _ModernDetailContentState extends State<ModernDetailContent> {
         child: ClipRRect(
           borderRadius: AppRadius.circular(10),
           child: coverUrl != null
-              ? OfflineAwareImage(
-                  imageUrl: coverUrl,
-                  fit: BoxFit.cover,
+              ? ColoredBox(
+                  color: isPlaylist
+                      ? Theme.of(context).colorScheme.surfaceContainerHighest
+                          .withValues(alpha: 0.2)
+                      : Colors.transparent,
+                  child: OfflineAwareImage(
+                    imageUrl: coverUrl,
+                    fit: isPlaylist ? BoxFit.contain : BoxFit.cover,
+                  ),
                 )
               : Container(
                   color: Colors.white.withValues(alpha: 0.05),
@@ -4330,6 +4374,16 @@ class _ModernDetailContentState extends State<ModernDetailContent> {
                 ),
         ),
       );
+      final coverImage = isPlaylist
+          ? ListenableBuilder(
+              listenable: Listenable.merge([
+                widget.prefs,
+                playlistArtworkRevision,
+              ]),
+              builder: (context, _) =>
+                  cover(playlistArtworkAspectOf(widget.prefs, item) ?? 1),
+            )
+          : cover(1);
 
       final authorOrArtistName = series == null
           ? isBookLayout
@@ -4454,6 +4508,8 @@ class _ModernDetailContentState extends State<ModernDetailContent> {
                 final count = _vm.tracks.length;
                 parts.add(l10n.trackCount(count));
               }
+              // A playlist's whole runtime, beside its count.
+              parts.addAll(playlistRuntimeParts(l10n, _vm.playlistRuntime));
               if (isAudiobookOrBook) {
                 parts.add(item.isAudiobook ? l10n.audiobooks : l10n.books);
               }
@@ -4494,6 +4550,7 @@ class _ModernDetailContentState extends State<ModernDetailContent> {
               itemId: item.id,
               playlistTracksOverride:
                   item.type == 'Playlist' ? _displayedPlaylistTracks : null,
+              playlistView: item.type == 'Playlist' ? _playlistView : null,
               selectedMediaSourceId: widget.selectedMediaSourceId,
               onSelectedMediaSourceChanged: widget.onSelectedMediaSourceChanged,
               tvPlayFocusNode: widget.initialFocusNode,
@@ -4745,6 +4802,7 @@ class _ModernDetailContentState extends State<ModernDetailContent> {
             itemId: item.id,
             playlistTracksOverride:
                 item.type == 'Playlist' ? _displayedPlaylistTracks : null,
+            playlistView: item.type == 'Playlist' ? _playlistView : null,
             selectedMediaSourceId: widget.selectedMediaSourceId,
             onSelectedMediaSourceChanged: widget.onSelectedMediaSourceChanged,
             tvPlayFocusNode: widget.initialFocusNode,
@@ -5552,7 +5610,9 @@ class _ModernDetailContentState extends State<ModernDetailContent> {
             hero: hero,
             upNext: upNext,
             tabBar: tabBarWidget,
-            tabContent: tabContent,
+            tabContent: tabContent is _ModernPlaylistSliver
+                ? const SizedBox.shrink() : tabContent,
+            tabSliver: tabContent is _ModernPlaylistSliver ? tabContent : null,
             topInset: topInset,
             scrollController: _scrollController,
             aboveHero: aboveHeroWidget,
@@ -5563,7 +5623,9 @@ class _ModernDetailContentState extends State<ModernDetailContent> {
             hero: hero,
             upNext: upNext,
             tabBar: tabBarWidget,
-            tabContent: tabContent,
+            tabContent: tabContent is _ModernPlaylistSliver
+                ? const SizedBox.shrink() : tabContent,
+            tabSliver: tabContent is _ModernPlaylistSliver ? tabContent : null,
             topInset: topInset,
             scrollController: _scrollController,
           );
@@ -5575,6 +5637,15 @@ class _ModernDetailContentState extends State<ModernDetailContent> {
       child: layout,
     );
   }
+}
+
+class _ModernPlaylistSliver extends StatelessWidget {
+  final Widget child;
+
+  const _ModernPlaylistSliver({required this.child});
+
+  @override
+  Widget build(BuildContext context) => child;
 }
 
 class _ModernTab {

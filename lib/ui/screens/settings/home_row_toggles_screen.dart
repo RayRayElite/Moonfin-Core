@@ -17,6 +17,7 @@ import '../../widgets/focus/request_initial_focus.dart';
 import '../../widgets/local_search_field.dart';
 import '../../widgets/settings/preference_tiles.dart';
 import '../detail/playlist_sort_filter_bar.dart';
+import '../../../util/playlist_artwork.dart';
 import '../../../util/signed_in_server_features.dart';
 import 'settings_app_bar.dart';
 
@@ -631,6 +632,19 @@ class _HomeRowTogglesScreenState extends State<HomeRowTogglesScreen> {
                       subtitle: l10n.displayPlaylistsRowsSubtitle,
                       icon: Icons.playlist_play,
                       onChanged: _onPlaylistsRowsToggleChanged,
+                    ),
+                    EnumPreferenceTile<PlaylistArtworkFormat>(
+                      preference: UserPreferences.playlistArtworkFormat,
+                      title: l10n.playlistArtworkFormat,
+                      description: l10n.playlistArtworkFormatDescription,
+                      icon: Icons.aspect_ratio,
+                      labelOf: (v) => switch (v) {
+                        PlaylistArtworkFormat.square =>
+                          l10n.playlistArtworkSquare,
+                        PlaylistArtworkFormat.portrait =>
+                          l10n.playlistArtworkPortrait,
+                      },
+                      onChanged: notePlaylistArtworkChanged,
                     ),
                     if (showPlaylistsRows) ...[
                       EnumPreferenceTile<LibrarySortBy>(

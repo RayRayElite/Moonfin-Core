@@ -10,6 +10,7 @@ import 'package:server_silo/server_silo.dart' show SiloMediaServerClient;
 import '../../preference/preference_constants.dart';
 import '../../preference/user_preferences.dart';
 import '../../util/accent_folding.dart';
+import '../../util/artwork_changes.dart';
 import '../../util/network_errors.dart';
 import '../../util/parental_rating_severity.dart';
 import '../../util/trace.dart';
@@ -645,6 +646,49 @@ class LibraryBrowseViewModel extends ChangeNotifier {
 
   void _refreshPosterSizeFromScope() {
     _posterSize = _readScopedPosterSize();
+  }
+
+  /// Reads the listed copies of [itemIds] again after their server artwork
+  /// changed and takes only the new image tags, so the grid keeps its pages,
+  /// sort and scroll.
+  Future<void> refreshArtwork(Set<String> itemIds) async {
+    final listed = _items;
+    final generation = _listGeneration;
+    final fresh = <(String, String), ({
+      MediaServerClient client, String? user, Map<String, dynamic> data,
+    })>{};
+    for (final item in listed) {
+      if (_disposed || generation != _listGeneration) return;
+      final key = (item.serverId, item.id);
+      if (!itemIds.contains(item.id) || fresh.containsKey(key)) continue;
+      try {
+        final client = _clientFor(item);
+        final user = client.userId;
+        final data = await client.itemsApi.getItem(item.id);
+        fresh[key] = (client: client, user: user, data: data);
+      } catch (_) {
+        // That card keeps its current artwork until the grid loads again.
+      }
+    }
+    // A new list read the items later than this did. A page added or a
+    // watched state synced meanwhile keeps the cards, so they still take it.
+    if (_disposed || fresh.isEmpty || generation != _listGeneration) return;
+    var changed = false;
+    final updated = _items.map((item) {
+      final result = fresh[(item.serverId, item.id)];
+      if (result == null || !identical(result.client, _clientFor(item)) ||
+          result.client.userId != result.user) {
+        return item;
+      }
+      final rawData = withNewArtworkTags(item.rawData, result.data);
+      if (rawData == null) return item;
+      changed = true;
+      return AggregatedItem(id: item.id, serverId: item.serverId, rawData: rawData);
+    }).toList();
+    if (changed) {
+      _items = updated;
+      notifyListeners();
+    }
   }
 
   /// Loads again without the servers' titles read before, as after an item

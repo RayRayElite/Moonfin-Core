@@ -8,6 +8,7 @@ import '../../../preference/user_preferences.dart';
 import '../../../util/artwork_request_size.dart';
 import '../../../util/game_library.dart';
 import '../../../util/platform_detection.dart';
+import '../../../util/playlist_artwork.dart';
 import '../../../util/tmdb_thumb.dart';
 import '../../navigation/destinations.dart';
 import '../../widgets/modern_row.dart';
@@ -280,7 +281,7 @@ HomeRowCardImage homeRowCardImage(
   }
   if (isRowsV2 && !isModernMyMediaStatic) {
     final v2ImageHeight = modernImageHeight(posterSize, platformScale);
-    final aspect = row.isAudio ? 1.0 : 2 / 3;
+    final aspect = modernRowCardAspect(row, item, prefs);
     final url = resolveUrl(
       item,
       imageApi,
@@ -307,7 +308,7 @@ HomeRowCardImage homeRowCardImage(
     );
     return (url: url, width: v2ImageHeight * 16 / 9, aspectRatio: 16 / 9);
   }
-  final ar = aspectRatioForRowItem(item, row, rowImageType);
+  final ar = aspectRatioForRowItem(item, row, rowImageType, prefs: prefs);
   final height =
       (ar > 1
           ? posterSize.landscapeHeight.toDouble()
@@ -325,14 +326,37 @@ HomeRowCardImage homeRowCardImage(
   return (url: url, width: height * ar, aspectRatio: ar);
 }
 
+/// The width over height of an unfocused Modern card in [row] for [item]: a
+/// playlist's own artwork shape in a Playlists row, else the row's poster
+/// shape. A playlist in any other row keeps that row's shape, and its whole
+/// artwork, so one favourite playlist never changes how the row moves.
+double modernRowCardAspect(
+  HomeRow row,
+  AggregatedItem item,
+  UserPreferences prefs,
+) {
+  final rowAspect = row.isAudio ? 1.0 : 2 / 3;
+  if (row.rowType != HomeRowType.playlists &&
+      row.rowType != HomeRowType.audioPlaylists) {
+    return rowAspect;
+  }
+  return playlistArtworkAspectOf(prefs, item) ?? rowAspect;
+}
+
 /// The aspect ratio a Classic card in [row] draws [item] at for [imageType].
+/// With [prefs], a playlist takes its artwork shape setting.
 double aspectRatioForRowItem(
   AggregatedItem item,
   HomeRow row,
-  ImageType imageType,
-) {
+  ImageType imageType, {
+  UserPreferences? prefs,
+}) {
   if (row.id == 'mdblist_watching_now') {
     return 16 / 9;
+  }
+  if (prefs != null && imageType != ImageType.banner) {
+    final playlist = playlistArtworkAspectOf(prefs, item);
+    if (playlist != null) return playlist;
   }
   if (row.isAudio) {
     return 1.0;

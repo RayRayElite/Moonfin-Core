@@ -26,7 +26,7 @@ import '../../../widgets/seerr/seerr_streaming_row.dart';
 import '../../../widgets/seerr/seerr_tags_dialog.dart' show SeerrTagsContent;
 import '../collection_sort_dialog.dart';
 import '../item_detail_screen.dart'
-    show DetailTrackList, selectedMediaSourceForItem;
+    show DetailTrackList, PlaylistTrackSliver, selectedMediaSourceForItem;
 import '../modern/modern_detail_content.dart'
     show
         extraCategoriesOrder,
@@ -972,6 +972,30 @@ class _SpotlightCardsBuilder {
     final tracks = vm.tracks;
     if (tracks.isEmpty) return null;
     final canManage = vm.canManagePlaylistTracks;
+    DetailTrackList list() => DetailTrackList(
+      tracks: tracks,
+      imageApi: _imageApi,
+      isPlaylist: true,
+      showAlbum: true,
+      getFocusNode: actions.trackFocusNode,
+      onPlayTrack: actions.playTrack,
+      reorderable: canManage,
+      onReorder: canManage
+          ? (oldIndex, newIndex) => vm.reorderPlaylistTrack(
+              oldIndex,
+              newIndex > oldIndex ? newIndex - 1 : newIndex,
+            )
+          : null,
+      onRemoveFromPlaylist: canManage
+          ? (track) => vm.removeTrackFromPlaylist(track)
+          : null,
+      onMoveUp: canManage
+          ? (index) => vm.reorderPlaylistTrack(index, index - 1)
+          : null,
+      onMoveDown: canManage
+          ? (index) => vm.reorderPlaylistTrack(index, index + 1)
+          : null,
+    );
     return SpotlightCardSpec(
       id: 'playlist',
       title: l10n.playlist,
@@ -983,30 +1007,10 @@ class _SpotlightCardsBuilder {
         SpotlightModalSection(
           title: l10n.playlist,
           count: tracks.length,
-          builder: (context, firstFocusNode) => DetailTrackList(
-            tracks: tracks,
-            imageApi: _imageApi,
-            isPlaylist: true,
-            showAlbum: true,
-            getFocusNode: actions.trackFocusNode,
-            onPlayTrack: actions.playTrack,
-            reorderable: canManage,
-            onReorder: canManage
-                ? (oldIndex, newIndex) => vm.reorderPlaylistTrack(
-                    oldIndex,
-                    newIndex > oldIndex ? newIndex - 1 : newIndex,
-                  )
-                : null,
-            onRemoveFromPlaylist: canManage
-                ? (track) => vm.removeTrackFromPlaylist(track)
-                : null,
-            onMoveUp: canManage
-                ? (index) => vm.reorderPlaylistTrack(index, index - 1)
-                : null,
-            onMoveDown: canManage
-                ? (index) => vm.reorderPlaylistTrack(index, index + 1)
-                : null,
-          ),
+          // The modal scrolls this list as a sliver, so only the rows near the
+          // viewport (and their focus nodes) exist; see PlaylistTrackSliver.
+          sliverBuilder: (context) => PlaylistTrackSliver(list: list()),
+          builder: (context, firstFocusNode) => list(),
         ),
       ],
     );

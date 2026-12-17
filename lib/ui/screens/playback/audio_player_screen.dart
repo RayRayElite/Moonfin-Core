@@ -865,6 +865,8 @@ class _AudioPlayerScreenState extends State<AudioPlayerScreen> {
 
   @override
   void dispose() {
+    // Audio can continue in the mini player when this route is removed.
+    if (!_isExitingPlayback) unawaited(_manager.checkpointPlaylistPlayback());
     _castChanges.removeListener(_onCastChanged);
     if (_castOwnsTransport) _manager.setTransportInterceptor(null);
     for (final sub in _subs) {

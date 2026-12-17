@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:playback_core/playback_core.dart';
 
@@ -5,6 +7,9 @@ class _TestBackend extends Fake implements PlayerBackend {
   _TestBackend({this.hevcFromFileOnly = false});
 
   final bool hevcFromFileOnly;
+  bool failNextStop = false;
+  bool failNextPlay = false;
+  Completer<void>? stopGate;
 
   @override
   bool get decodesHevcOnlyFromOriginalFile => hevcFromFileOnly;
@@ -54,9 +59,22 @@ class _TestBackend extends Fake implements PlayerBackend {
   Future<void> play(
     dynamic mediaItem, {
     Duration startPosition = Duration.zero,
-  }) async {}
+  }) async {
+    if (failNextPlay) {
+      failNextPlay = false;
+      throw StateError('fixture play failure');
+    }
+  }
+
   @override
-  Future<void> stop() async {}
+  Future<void> stop() async {
+    await stopGate?.future;
+    if (failNextStop) {
+      failNextStop = false;
+      throw StateError('fixture stop failure');
+    }
+  }
+
   @override
   Future<void> setSubtitleTrack(
     int trackId, {
@@ -139,15 +157,117 @@ const _next = <String, dynamic>{'Id': 'movie-2', 'Type': 'Movie'};
 void main() {
   late _TestResolver resolver;
   late PlaybackManager manager;
+  late _TestBackend backend;
 
   void start({bool hevcCopy = true}) {
     resolver = _TestResolver(hevcCopy: hevcCopy);
     manager = PlaybackManager()
-      ..setBackend(_TestBackend(hevcFromFileOnly: true))
+      ..setBackend(backend = _TestBackend(hevcFromFileOnly: true))
       ..setResolver(resolver);
   }
 
   tearDown(() => manager.dispose());
+
+  for (final action in ['next', 'previous', 'select']) {
+    test(
+      '$action clears both version and pin before the next occurrence',
+      () async {
+        start(hevcCopy: false);
+        await manager.playItems(
+          [_movie, _next],
+          startIndex: action == 'previous' ? 1 : 0,
+          mediaSourceId: 'default',
+          pinMediaSource: true,
+        );
+        resolver.asks.clear();
+        final accepted = switch (action) {
+          'next' => await manager.tryNextInQueue(),
+          'previous' => await manager.tryPreviousInQueue(),
+          _ => await manager.tryPlayFromQueue(1),
+        };
+        expect(accepted, isTrue);
+        expect(resolver.asks.first, (null, false));
+        resolver.asks.clear();
+        await manager.changeAudioTrack(1);
+        expect(resolver.asks, [('default', false)]);
+      },
+    );
+  }
+
+  test(
+    'failed queue stop retains the active version pin; retry drops it',
+    () async {
+      start(hevcCopy: false);
+      await manager.playItems(
+        [_movie, _next],
+        mediaSourceId: 'picked',
+        pinMediaSource: true,
+      );
+      backend.failNextStop = true;
+      resolver.asks.clear();
+      await expectLater(manager.tryNextInQueue(), throwsStateError);
+      expect(manager.queueService.currentIndex, 0);
+      expect(manager.pendingMediaSourceId, 'picked');
+      expect(manager.pendingMediaSourcePinned, isTrue);
+      expect(resolver.asks, isEmpty);
+      expect(await manager.tryNextInQueue(), isTrue);
+      expect(resolver.asks.first, (null, false));
+      expect(manager.pendingMediaSourcePinned, isFalse);
+    },
+  );
+
+  test(
+    'preempted generic advance cannot resolve or unpin the newer launch',
+    () async {
+      start(hevcCopy: false);
+      await manager.playItems(
+        [_movie, _next],
+        mediaSourceId: 'old',
+        pinMediaSource: true,
+      );
+      resolver.asks.clear();
+      backend.stopGate = Completer<void>();
+      final oldAdvance = manager.next();
+      await Future<void>.delayed(Duration.zero);
+      final newer = manager.playItems(
+        [_movie],
+        mediaSourceId: 'new',
+        pinMediaSource: true,
+      );
+      backend.stopGate!.complete();
+      await Future.wait([oldAdvance, newer]);
+      expect(resolver.asks, [('new', true)]);
+      expect(manager.pendingMediaSourceId, 'new');
+      expect(manager.pendingMediaSourcePinned, isTrue);
+    },
+  );
+
+  for (final pendingPick in [false, true]) {
+    test(
+      'failed preroll clears its source while retaining pending pick=$pendingPick',
+      () async {
+        start(hevcCopy: false);
+        backend.failNextPlay = true;
+        final playing = manager.playItems([
+          {'Id': 'intro', 'Type': 'Movie', '__moonfinIsPreroll': true},
+          _movie,
+        ]);
+        if (pendingPick) {
+          manager.setPendingItemOverrides(
+            itemId: 'movie-1',
+            mediaSourceId: 'picked',
+            pinMediaSource: true,
+          );
+        }
+        await playing;
+        expect(resolver.asks, [
+          (null, false),
+          pendingPick ? ('picked', true) : (null, false),
+        ]);
+        expect(manager.queueService.currentIndex, 1);
+      },
+    );
+  }
 
   test('a picked version stays pinned when asked again', () async {
     start();
@@ -190,21 +310,24 @@ void main() {
     expect(resolver.asks.first, ('version-1', true));
   });
 
-  test('coming back to an item through the queue does not pin it again', () async {
-    // The default version picked, so the server hands back that same id when
-    // the item plays again unpinned.
-    start(hevcCopy: false);
-    await manager.playItems(
-      <dynamic>[_movie, _next],
-      mediaSourceId: 'default',
-      pinMediaSource: true,
-    );
-    await manager.nextInQueue();
-    await manager.playFromQueue(0);
-    resolver.asks.clear();
-    await manager.changeAudioTrack(1);
-    expect(resolver.asks, [('default', false)]);
-  });
+  test(
+    'coming back to an item through the queue does not pin it again',
+    () async {
+      // The default version picked, so the server hands back that same id when
+      // the item plays again unpinned.
+      start(hevcCopy: false);
+      await manager.playItems(
+        <dynamic>[_movie, _next],
+        mediaSourceId: 'default',
+        pinMediaSource: true,
+      );
+      await manager.nextInQueue();
+      await manager.playFromQueue(0);
+      resolver.asks.clear();
+      await manager.changeAudioTrack(1);
+      expect(resolver.asks, [('default', false)]);
+    },
+  );
 
   test('forgetting the version drops it and its pin', () async {
     // The external player moves the queue itself and resolves with these.
